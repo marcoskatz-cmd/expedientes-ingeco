@@ -61,3 +61,23 @@ En la hoja OFICINAS, columna `nombre_canonico`, se la asigna al nombre que figur
 ## Desarrollo local de la web
 
 Servidor estático en la raíz del repo y abrir `web/?dev=1`: usa las respuestas simuladas de `tests/mock/`.
+
+## Desde el 30-nov-2026: corre sobre la plataforma nueva
+
+El backend ya no es este Apps Script: la app llama a `https://ingeco-plataforma.vercel.app/api/expedientes`
+(repo `ingeco-plataforma`, carpeta `sistemas/expedientes`). `backend/WebApp.js` quedó como **reenvío + ayudante**:
+la dirección vieja `/exec` le pasa todo a la plataforma, y la plataforma le pide a este script los mails y el PDF
+del resumen diario (salen de la cuenta de siempre).
+
+- **No volver a subir el backend viejo con clasp.** Está guardado en `anterior/` (versión 34). Las pruebas de
+  `tests/` eran de ese backend; las vigentes están en `ingeco-plataforma/tests/sistemas/expedientes.test.mjs`.
+- Los cambios de lógica se hacen en `ingeco-plataforma/sistemas/expedientes/`.
+- El robot corre en la plataforma cada hora (tarda unos 10 segundos). Los disparadores viejos de este proyecto
+  siguen existiendo y llaman a funciones vacías (`correr`, `enviarResumenDiario`).
+- La planilla "Expedientes INGECO - Datos" se copia sola cada 5 minutos; CONFIG, RUTAS, OFICINAS y GESTIONES se
+  pueden seguir editando a mano.
+- La escritura de Oficina / Ultimo Movimiento en OBRAS INGECO está en pausa: esa planilla rechaza los nombres
+  crudos del municipio (la columna se carga a mano con nombres propios) y el robot viejo tampoco lograba escribirla.
+- El frontend sigue acá: `git subtree push --prefix web origin gh-pages`.
+- Volver atrás: `clasp deploy -i AKfycbzI1b3roxHz-4uF6bcwL0jqlOIq_5Erw8gqiq-DdgWm8G_cVLSgeGV3wGzrMhMAKRCieQ -V 34`
+  (y volver a subir el backend de `anterior/` para que corran los disparadores) y reponer la URL en `web/app.js`.

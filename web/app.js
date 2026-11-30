@@ -1,4 +1,4 @@
-const API_URL = 'https://script.google.com/macros/s/AKfycbzI1b3roxHz-4uF6bcwL0jqlOIq_5Erw8gqiq-DdgWm8G_cVLSgeGV3wGzrMhMAKRCieQ/exec';
+const API_URL = 'https://ingeco-plataforma.vercel.app/api/expedientes';
 const $ = s => document.querySelector(s);
 const DEV = location.search.includes('dev=1');
 let DATA = null, VISTA = 'tablero', EN_FICHA = null, STATS = null;

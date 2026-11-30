@@ -1,119 +1,137 @@
-// API JSON para la PWA. Content-Type de entrada text/plain (evita preflight CORS), respuesta JSON.
+/**
+ * Reenvío: lo que queda en el Apps Script de un sistema DESPUÉS de pasarlo a la plataforma.
+ *
+ * La dirección vieja (…/exec) sigue existiendo y reenvía cada pedido a la plataforma, que es la única que
+ * guarda datos. Sirve para todo lo que todavía apunta a la dirección vieja: celulares con la app guardada,
+ * rutinas en la nube, otros sistemas que no se migraron.
+ *
+ * Volver atrás: volver a desplegar la versión anterior del script en el mismo despliegue
+ * (clasp deploy -i <id del despliegue> -V <versión anterior>) y restaurar la URL en el frontend.
+ *
+ * Al desplegar se reemplaza https://ingeco-plataforma.vercel.app/api/expedientes por la URL del sistema en la plataforma.
+ */
+var DESTINO = 'https://ingeco-plataforma.vercel.app/api/expedientes';
 
-// Las fechas que Sheets haya convertido a Date salen como dd/mm/yyyy, nunca como ISO.
-function json_(o) {
-  var txt = JSON.stringify(o, function (k, v) { return (this[k] instanceof Date) ? fmtFecha(this[k]) : v; });
-  return ContentService.createTextOutput(txt).setMimeType(ContentService.MimeType.JSON);
-}
-
-function doGet() { return json_({ ok: true, sistema: 'Expedientes INGECO' }); }
-
+function doGet(e) { return reenviar_('get', e); }
 function doPost(e) {
-  var req;
-  try { req = JSON.parse((e.postData && e.postData.contents) || '{}'); } catch (err) { return json_({ ok: false, error: 'Pedido inválido' }); }
-  var accion = String(req.accion || ''), p = req.payload || {};
-  try {
-    if (accion.indexOf('setup_') === 0) return json_(accionSetup_(accion, p));
-    // Toda acción exige una sesión válida de app-ingeco: los datos son montos y gestiones internas.
-    var u = usuarioDeSesion_(p.sesion);
-    if (!u) return json_({ ok: false, error: 'Abrí este sistema desde la app INGECO', sin_sesion: true });
-    if (accion === 'estado') return json_(conCache_('estado', accionEstado_));
-    if (accion === 'ficha') return json_(conCache_('ficha_' + String(p.expediente || ''), function () { return accionFicha_(p.expediente); }));
-    if (accion === 'estadisticas') return json_(conCache_('estadisticas', accionEstadisticas_));
-    if (accion === 'gestion') return json_(accionGestion_(p, u));
-    if (accion === 'forzar_corrida') {
-      if (!u.es_admin) return json_({ ok: false, error: 'Solo administradores' });
-      correr(true); return json_({ ok: true });
-    }
-    return json_({ ok: false, error: 'Acción desconocida: ' + accion });
-  } catch (err) {
-    console.error(accion + ': ' + err + '\n' + (err.stack || ''));
-    return json_({ ok: false, error: 'Algo falló del lado del servidor. Si sigue pasando, avisale a Marcos.', detalle: String(err.message || err) });
+  // Los pedidos de la plataforma al ayudante de Google (archivos, mails) se atienden acá; el resto se reenvía.
+  var a = typeof ayudante_ === 'function' ? ayudante_(e) : null;
+  return a || reenviar_('post', e);
+}
+
+function reenviar_(metodo, e) {
+  var url = DESTINO + (e && e.queryString ? '?' + e.queryString : '');
+  var opciones = { method: metodo, muteHttpExceptions: true, followRedirects: true };
+  if (metodo === 'post') {
+    opciones.contentType = (e.postData && e.postData.type) || 'text/plain;charset=utf-8';
+    opciones.payload = (e.postData && e.postData.contents) || '';
   }
+  var r;
+  try { r = UrlFetchApp.fetch(url, opciones); }
+  catch (err) {
+    return ContentService.createTextOutput(JSON.stringify({ ok: false, error: 'No se pudo llegar al servidor. Probá de nuevo en un momento.' })).setMimeType(ContentService.MimeType.JSON);
+  }
+  var tipo = String((r.getHeaders() || {})['Content-Type'] || '');
+  if (tipo.indexOf('text/html') === 0) return HtmlService.createHtmlOutput(r.getContentText());
+  return ContentService.createTextOutput(r.getContentText()).setMimeType(ContentService.MimeType.JSON);
 }
 
-function accionEstado_() {
-  var ssD = ssDatos_();
-  var estados = leerHoja_(ssD, 'ESTADO_ACTUAL');
-  var log = leerUltimas_(ssD, 'LOG', 300);
-  var ultimaCorrida = log.length ? log[log.length - 1].corrida : '';
-  var avisos = log.filter(function (l) { return l.corrida === ultimaCorrida && (l.nivel === 'ERROR' || l.nivel === 'AVISO'); })
-    .map(function (l) { return { nivel: l.nivel, expediente: l.expediente, mensaje: l.mensaje }; });
-  var cfg = leerConfig_();
-  return { ok: true, estados: estados, avisos: avisos, umbral: Number(cfg.umbral_dias_quieto) || CFG.UMBRAL_DEFAULT, ultima_corrida: ultimaCorrida, ultimos_movimientos: ultimosMovimientos_(ssD, estados, 8) };
+// Un trigger viejo de este proyecto todavía llama a esta función. La tarea ahora corre en la plataforma.
+function correr() {}
+
+// Un trigger viejo de este proyecto todavía llama a esta función. La tarea ahora corre en la plataforma.
+function enviarResumenDiario() {}
+
+// ───────────── Ayudante de Google ─────────────
+// Va junto al reenvío, en el Apps Script de cada sistema que guarda archivos o manda mails. La plataforma no
+// tiene permisos sobre el Drive ni el correo de INGECO: se los pide a este script, que ya los tenía. Así las
+// fotos siguen cayendo en las mismas carpetas, con los mismos links, y los mails salen de la misma cuenta.
+// Solo atiende a quien manda la clave (acá queda su huella, no la clave) y, en Drive, solo trabaja dentro de
+// las carpetas listadas. Este archivo no usa DriveApp ni MailApp: eso está en ayudante-drive.js y
+// ayudante-mail.js, que se agregan solo si el sistema ya tenía ese permiso (para no pedir autorizaciones nuevas).
+var AYUDANTE_HUELLA = '580e0740c7f65d29f881c2eedc6735db4c83674e925d8eca498b56255edbdada';
+var AYUDANTE_CARPETAS = [];   // ids de carpetas de Drive permitidas ('*' = cualquiera)
+
+/** Si el pedido es para el ayudante lo atiende y devuelve la respuesta; si no, devuelve null (y se reenvía). */
+function ayudante_(e) {
+  var txt = (e && e.postData && e.postData.contents) || '';
+  if (txt.indexOf('"__ayudante"') < 0) return null;
+  var p;
+  try { p = JSON.parse(txt).__ayudante; } catch (err) { return null; }
+  if (!p || typeof p !== 'object') return null;
+  var out;
+  try {
+    if (ayudanteHuella_(String(p.clave || '')) !== AYUDANTE_HUELLA) out = { ok: false, error: 'No autorizado.' };
+    else out = { ok: true, r: (p.ops || []).map(ayudanteOp_) };
+  } catch (err) { out = { ok: false, error: String((err && err.message) || err) }; }
+  return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
 }
 
-// Últimos pases detectados por el bot (no la historia importada), del más nuevo al más viejo, con el nombre de la obra.
-function ultimosMovimientos_(ssD, estados, n) {
-  var nombres = {};
-  estados.forEach(function (e) { nombres[String(e.expediente)] = e.nombre_obra; });
-  var todos = leerHoja_(ssD, 'MOVIMIENTOS'), anterior = {}, porExp = {};
-  // Oficina de la que salió cada pase = la del movimiento anterior del mismo expediente.
-  todos.forEach(function (m) { (porExp[m.expediente] = porExp[m.expediente] || []).push(m); });
-  Object.keys(porExp).forEach(function (x) {
-    porExp[x].sort(function (a, b) { return parseFecha(a.fecha_pase) - parseFecha(b.fecha_pase); })
-      .forEach(function (m, i, l) { anterior[m.id] = i ? l[i - 1].oficina : ''; });
+function ayudanteHuella_(s) {
+  return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, s, Utilities.Charset.UTF_8)
+    .map(function (b) { return ('0' + ((b + 256) % 256).toString(16)).slice(-2); }).join('');
+}
+
+function ayudanteOp_(o) {
+  var op = String((o && o.op) || '');
+  if (op === 'mail') { if (typeof ayudanteMail_ !== 'function') throw new Error('Este sistema no manda mails.'); return ayudanteMail_(o); }
+  if (op === 'celdas') { if (typeof ayudantePlanillas_ !== 'function') throw new Error('Este sistema no escribe en planillas ajenas.'); return ayudantePlanillas_(o); }
+  // Convertir una página HTML en PDF (lo hace Google; la plataforma no tiene con qué). Devuelve el PDF en base64.
+  if (op === 'pdf') return Utilities.base64Encode(Utilities.newBlob(String(o.html || ''), 'text/html', 'documento.html').getAs('application/pdf').getBytes());
+  if (typeof ayudanteDrive_ !== 'function') throw new Error('Este sistema no guarda archivos.');
+  return ayudanteDrive_(o);
+}
+
+// Ayudante de Google: envío de mails desde la cuenta de siempre (ver ayudante.js).
+function ayudanteMail_(o) {
+  var m = o.m || {};
+  if (!m.para) throw new Error('No se pudo enviar el correo: falta el destinatario');
+  var op = { to: String(m.para), subject: String(m.asunto || ''), body: String(m.cuerpo || '') };
+  if (m.html) op.htmlBody = String(m.html);
+  if (m.nombre) op.name = String(m.nombre);
+  if (m.cc) op.cc = String(m.cc);
+  if (m.cco) op.bcc = String(m.cco);
+  if (m.responderA) op.replyTo = String(m.responderA);
+  if (m.adjuntos && m.adjuntos.length) op.attachments = m.adjuntos.map(function (a) { return Utilities.newBlob(Utilities.base64Decode(a.b64 || ''), a.mime || 'application/octet-stream', String(a.nombre || 'adjunto')); });
+  MailApp.sendEmail(op);
+  return true;
+}
+
+// Ayudante de Google: escribir celdas puntuales en planillas de OTRAS personas (ver ayudante.js).
+// Solo en las planillas, pestañas y columnas listadas, y siempre ubicando la fila por el valor de una columna
+// clave (nunca solo por número de fila: la gente inserta y ordena filas a mano).
+var AYUDANTE_PLANILLAS = {"1Hl8HZqrH6lMwnAGpitA37ZGLg4szTcFGK7vmv92qkBA":{"OBRAS DE MUNICIPIO":{"clave":"Expediente","columnas":["Oficina","Ultimo Movimiento","Monto"]}}};   // { idPlanilla: { pestaña: { clave: 'Expediente', columnas: ['Oficina', …] } } }
+
+/** {op:'celdas', planilla, hoja, escrituras:[{clave, columna, valor, fila?}]} → [{ok, fila} | {ok:false, error}] */
+function ayudantePlanillas_(o) {
+  var reglas = (AYUDANTE_PLANILLAS[String(o.planilla)] || {})[String(o.hoja)];
+  if (!reglas) throw new Error('Esa planilla o pestaña no está entre las que la plataforma puede escribir.');
+  var sh = SpreadsheetApp.openById(String(o.planilla)).getSheetByName(String(o.hoja));
+  if (!sh) throw new Error('No existe la pestaña ' + o.hoja);
+  var n = sh.getLastRow(), m = sh.getLastColumn();
+  if (!n || !m) throw new Error('La pestaña ' + o.hoja + ' está vacía');
+  var rg = sh.getRange(1, 1, n, m), vals = rg.getValues(), vis = rg.getDisplayValues();
+  var limpio = function (x) { return String(x === null || x === undefined ? '' : x).trim(); };
+  var fEnc = -1, i;
+  for (i = 0; i < Math.min(10, n) && fEnc < 0; i++) if (vals[i].map(limpio).indexOf(reglas.clave) >= 0) fEnc = i;
+  if (fEnc < 0) throw new Error('No se encontró la columna ' + reglas.clave + ' en ' + o.hoja);
+  var enc = vals[fEnc].map(limpio), cClave = enc.indexOf(reglas.clave);
+  var esLaClave = function (f, clave) { return f > fEnc && f < n && (limpio(vals[f][cClave]) === clave || limpio(vis[f][cClave]) === clave); };
+  return (o.escrituras || []).map(function (w) {
+    var clave = limpio(w.clave), col = limpio(w.columna);
+    if (!clave) return { ok: false, error: 'Falta la clave de la fila' };
+    if (reglas.columnas.indexOf(col) < 0) return { ok: false, error: 'La plataforma no tiene permitido escribir la columna ' + col };
+    var c = enc.indexOf(col);
+    if (c < 0) return { ok: false, error: 'No existe la columna ' + col + ' en ' + o.hoja };
+    var fila = -1;
+    if (w.fila && esLaClave(Number(w.fila) - 1, clave)) fila = Number(w.fila) - 1;      // sigue donde estaba
+    else {
+      var encontradas = [];
+      for (var f = fEnc + 1; f < n; f++) if (esLaClave(f, clave)) encontradas.push(f);
+      if (encontradas.length !== 1) return { ok: false, error: encontradas.length ? clave + ' figura en ' + encontradas.length + ' filas' : 'No se encontró ' + clave + ' en ' + o.hoja };
+      fila = encontradas[0];
+    }
+    sh.getRange(fila + 1, c + 1).setValue(w.valor);
+    return { ok: true, fila: fila + 1 };
   });
-  // Solo los expedientes que siguen a cobrar: los cobrados desaparecen del sistema (pedido de Marcos, 23-oct).
-  var movs = todos.filter(function (m) { return m.origen === 'bot' && nombres.hasOwnProperty(String(m.expediente)); });
-  var k = function (m) { return fechaClave_(m.detectado_en) + fechaClave_(m.fecha_pase) + String(m.id); };
-  movs.sort(function (a, b) { return k(b) < k(a) ? -1 : 1; });
-  return movs.slice(0, n).map(function (m) {
-    return { id: m.id, expediente: String(m.expediente), nombre_obra: nombres[String(m.expediente)] || '', fecha_pase: m.fecha_pase, hora_pase: m.hora_pase || '', recibido_en: m.recibido_en || '', hora_detectado: m.hora_detectado || '', id_curso: m.id_curso === undefined ? '' : m.id_curso, detectado_en: m.detectado_en, oficina: m.oficina, oficina_anterior: anterior[m.id] || '', comentarios: m.descripcion_api, dias_en_oficina_anterior: m.dias_en_oficina_anterior };
-  });
-}
-function fechaClave_(f) { var d = parseFecha(f); return d ? Utilities.formatDate(d, 'America/Argentina/Tucuman', 'yyyyMMdd') : '00000000';
-}
-
-function accionFicha_(expediente) {
-  var ssD = ssDatos_();
-  expediente = String(expediente || '');
-  var est = leerHoja_(ssD, 'ESTADO_ACTUAL').filter(function (e) { return String(e.expediente) === expediente; })[0];
-  if (!est) return { ok: false, error: 'No encontré el expediente ' + expediente };
-  var movs = leerHoja_(ssD, 'MOVIMIENTOS').filter(function (m) { return String(m.expediente) === expediente; });
-  var gest = leerHoja_(ssD, 'GESTIONES').filter(function (g) { return String(g.expediente) === expediente; });
-  return { ok: true, estado: est, movimientos: movs, gestiones: gest };
-}
-
-function accionEstadisticas_() {
-  var ssD = ssDatos_();
-  var oficinas = leerHoja_(ssD, 'OFICINAS');
-  var movs = leerHoja_(ssD, 'MOVIMIENTOS');
-  var porExp = {};
-  movs.forEach(function (m) { (porExp[m.expediente] = porExp[m.expediente] || []).push(m); });
-  var totales = [];
-  Object.keys(porExp).forEach(function (k) {
-    var l = porExp[k].sort(function (a, b) { return parseFecha(a.fecha_pase) - parseFecha(b.fecha_pase); });
-    var fin = l.filter(function (m) { return /TESORERIA/.test(normOficina(m.oficina)); })[0];
-    if (fin) totales.push(diasHabiles(parseFecha(l[0].fecha_pase), parseFecha(fin.fecha_pase)));
-  });
-  totales.sort(function (a, b) { return a - b; });
-  var q = function (p) { return totales.length ? totales[Math.min(totales.length - 1, Math.floor(p * totales.length))] : 0; };
-  var mapa = mapaCanon_(ssD), rutas = leerHoja_(ssD, 'RUTAS');
-  // Cada paso del circuito con los días que se usan para proyectar (mediana del paso, de la oficina o por defecto).
-  var pasos = diasPorPaso(rutas, medianasPorPaso(movs, rutas, mapa), medianasPorOficina(movs, mapa), CFG.MIN_CASOS_MEDIANA, mapa);
-  return { ok: true, oficinas: oficinas, llegadas: llegadasPorOficina(movs, mapa), rutas: pasos, inicio_certificados: inicioCertificados(pasos), min_casos: CFG.MIN_CASOS_MEDIANA, total: { casos: totales.length, mediana: mediana(totales), p25: q(0.25), p75: q(0.75) } };
-}
-
-function accionGestion_(p, u) {
-  var tipos = ['llamé', 'fui', 'nota'];
-  if (tipos.indexOf(p.tipo) < 0) return { ok: false, error: 'Tipo de gestión inválido' };
-  if (!p.expediente || !String(p.texto || '').trim()) return { ok: false, error: 'Falta el texto de la gestión' };
-  agregarFilas_(ssDatos_(), 'GESTIONES', [{ id: nuevoId(), expediente: p.expediente, fecha: fmtFecha(new Date()), tipo: p.tipo, texto: String(p.texto).trim().slice(0, 500), legajo: u.legajo, nombre: u.nombre_visible }]);
-  invalidarCache_();
-  return { ok: true };
-}
-
-// Verifica la sesión de módulo contra el backend común de app-ingeco (cache 5 min).
-function usuarioDeSesion_(sesion) {
-  if (!sesion) return null;
-  // Clave de caché = hash del token completo (un prefijo compartido mezclaría sesiones distintas).
-  var hash = Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(sesion), Utilities.Charset.UTF_8));
-  var cache = CacheService.getScriptCache(), k = 'ses_' + hash;
-  var c = cache.get(k); if (c) return JSON.parse(c);
-  var r = UrlFetchApp.fetch(CFG.APP_INGECO_BACKEND, { method: 'post', contentType: 'text/plain', muteHttpExceptions: true, payload: JSON.stringify({ accion: 'validar_sesion_modulo', payload: { sesion: sesion, modulo: CFG.MODULO } }) });
-  var b; try { b = JSON.parse(r.getContentText()); } catch (e) { return null; }
-  if (!b || !b.ok) return null;
-  cache.put(k, JSON.stringify(b), 300);
-  return b;
 }
