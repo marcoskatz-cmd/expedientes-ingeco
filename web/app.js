@@ -490,7 +490,7 @@ function pintarFicha(f) {
             <dt>Expediente</dt><dd>${esc(e.expediente)}</dd>
             <dt>Monto</dt><dd>${pesos(e.monto)}${!Number(e.monto) ? ' <small>(sin monto en la planilla)</small>' : ''}</dd>
             <dt>Tipo</dt><dd>${e.categoria ? catChip(e) + '<br>' : ''}${esc(e.tipo_contrato || '—')}</dd>
-            <dt>Oficina actual</dt><dd class="estado ${sem}">${e.oficina_actual ? '<b>' + esc(e.ofNombre) + '</b> · ' + n(e.dias_quieto) + ' días hábiles<br>' + pasoHtml(llegadaActual(e, movsVale), oficinaAnterior(movsVale, e.oficina_actual), sinRecibir(e)) + paseErrorTxt(e) : 'Sin dato: ' + esc(e.error)}</dd>
+            <dt>Oficina actual</dt><dd class="estado ${sem}">${e.oficina_actual ? '<b>' + esc(e.ofNombre) + '</b> · ' + n(e.dias_quieto) + ' días hábiles<br>' + pasoHtml(llegadaActual(e, movsVale), oficinaAnterior(movsVale, e.oficina_actual), sinRecibir(e)) + paseErrorTxt(e) + paseErrorBoton(f, e, movs) : 'Sin dato: ' + esc(e.error)}</dd>
             <dt>Etapa</dt><dd>${etapaFicha(e)}</dd>
             <dt>Cobro estimado</dt><dd>${num(e.dias_restantes_est) != null ? '<b>' + n(e.fecha_cobro_est) + '</b> · faltan ~' + n(e.dias_restantes_est) + ' días hábiles' + (e.calidad_estimacion === 'debil' ? ' <span class="chip debil">estimación débil</span>' : '') : 'Sin proyección' + (e.etapa === 'Fuera de ruta' ? ': la oficina no está en la ruta de cobro' : '')}</dd>
             <dt>Última consulta</dt><dd>${DATA && DATA.ultima_corrida ? corridaTxt(DATA.ultima_corrida) : n(e.ultima_consulta)}</dd>
@@ -504,6 +504,14 @@ function pintarFicha(f) {
       </div>
     </div>`;
   $('#volver').onclick = () => history.back();
+  const bp = $('#btn-pase-error');
+  if (bp) bp.onclick = async () => {
+    const si = bp.dataset.si === '1';
+    if (!confirm(si ? `¿El pase a ${bonitoOf(e.oficina_actual)} fue por error?\n\nEl expediente se va a mostrar en ${bp.dataset.antes} hasta que el municipio lo vuelva a mover.` : `¿Sacar la marca de pase por error?\n\nEl expediente vuelve a contar en ${bonitoOf(e.pase_error)}.`)) return;
+    bp.disabled = true; bp.textContent = 'Guardando…';
+    try { await api('marcar_pase_error', { expediente: e.expediente, error: si }); delete FICHAS[e.expediente]; await cargar(); ficha(e.expediente, true); }
+    catch (x) { bp.disabled = false; bp.textContent = 'No se pudo: ' + x.message; }
+  };
   const bm = $('#btn-marcar');
   if (bm) bm.onclick = async () => {
     const si = bm.dataset.si === '1';
@@ -512,6 +520,19 @@ function pintarFicha(f) {
     try { await api('marcar_ejecutado', { expediente: e.expediente, ejecutado: si }); delete FICHAS[e.expediente]; await cargar(); ficha(e.expediente, true); }
     catch (x) { bm.disabled = false; bm.textContent = 'No se pudo: ' + x.message; }
   };
+}
+
+// Botón de la ficha para marcar el pase actual como enviado por error (o sacar la marca). Solo Marcos y Agustín
+// (mismo permiso que ejecutado), y solo si hay una oficina anterior a la que volver.
+function paseErrorBoton(f, e, movs) {
+  const marca = (f.gestiones || []).filter(g => g.tipo === 'pase por error' || g.tipo === 'pase sin error').pop();
+  const quien = e.pase_error && marca && marca.tipo === 'pase por error' ? `<small class="pase-error">Lo marcó ${esc(marca.nombre)} el ${esc(marca.fecha)}.</small>` : '';
+  if (!(DATA && DATA.puede_marcar) || !f.movimientos || e.id_curso === '' || e.id_curso == null) return quien;
+  if (e.pase_error) return quien + `<button class="btn-marcar sacar btn-pase" id="btn-pase-error" data-si="0">No fue por error: que vuelva a ${esc(bonitoOf(e.pase_error))}</button>`;
+  const antes = movs.filter(m => String(m.id_curso) !== String(e.id_curso) && normOf(m.oficina) !== 'COBRADO');
+  if (!antes.length) return quien;
+  const of = bonitoOf(antes[antes.length - 1].oficina);
+  return quien + `<button class="btn-marcar sacar btn-pase" id="btn-pase-error" data-si="1" data-antes="${esc(of)}">Este pase fue por error</button>`;
 }
 
 // ¿Se puede cobrar? En un contrato: monto, certificados emitidos de la obra, saldo y el botón para marcarlo ejecutado.

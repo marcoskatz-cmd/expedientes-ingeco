@@ -322,3 +322,4 @@ table.tabla td.num .ejbar { margin-left: auto; text-align: right; }
 .pase-error { display: block; color: var(--ambar-texto); font-size: 14px; }
 b.pase-error { display: inline; }
 .tiempo li.errado { opacity: .75; text-decoration: line-through; text-decoration-color: var(--ambar); }
+.btn-pase { min-height: 44px; font-size: 15px; margin-top: 10px; border-color: var(--ambar); color: var(--ambar-texto); }
