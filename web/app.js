@@ -41,11 +41,22 @@ function catChip(e) {
   if (e.categoria === 'contrato') return `<span class="cat contrato${esAEjecutar(e) ? '' : ' ok'}">Contrato · ${estadoContrato(e)}</span>`;
   return `<span class="cat">${esc(CAT[e.categoria] || e.categoria)}</span>`;
 }
-// Debajo del monto de un contrato con certificados: cuánto le queda.
+// Debajo del monto de un contrato con certificados: cuánto le queda y, si está ejecutado en parte, la barra.
 function saldoTxt(e) {
   if (e.categoria !== 'contrato' || !Number(e.monto_certificado)) return '';
-  return `<small class="saldo">${esAEjecutar(e) ? 'quedan ' + pesos(e.a_ejecutar) + ' a ejecutar' : estadoContrato(e)}</small>`;
+  return `<small class="saldo">${esAEjecutar(e) ? 'quedan ' + pesos(e.a_ejecutar) + ' a ejecutar' : estadoContrato(e)}</small>${barraEjec(e)}`;
 }
+// Contrato ejecutado en parte (certificados por menos que el contrato): barra con el porcentaje. Se destaca el
+// porcentaje de la categoría en la que está: a ejecutar si le falta, ejecutado si se marcó.
+function barraEjec(e) {
+  const m = Number(e.monto), c = Number(e.monto_certificado);
+  if (e.categoria !== 'contrato' || !(m > 0 && c > 0 && c < m)) return '';
+  const pc = Math.min(99, Math.max(1, Math.round(c / m * 100))), resto = 100 - pc, marcado = !!e.marcado_ejecutado;
+  const txt = marcado ? `<b>100% ejecutado</b> · ${pc}% certificado y ${resto}% marcado` : `<b>${resto}% a ejecutar</b> · ${pc}% ya ejecutado (certificado)`;
+  return `<span class="ejbar${marcado ? ' marcado' : ''}" title="${pc}% certificado"><span class="ejbar-b"><i class="c" style="width:${pc}%"></i><i class="r" style="width:${resto}%"></i></span><small>${txt}</small></span>`;
+}
+// El municipio lo muestra en otra oficina, pero ese pase fue por error y no se cuenta (CONFIG pases_por_error).
+const paseErrorTxt = e => e.pase_error ? `<small class="pase-error">El municipio lo muestra en ${esc(bonitoOf(e.pase_error))} desde el ${esc(e.pase_error_desde || '')}, pero ese pase fue por error: no se cuenta ahí.</small>` : '';
 // Las oficinas vienen con mayúsculas y tildes distintas según la fuente: se agrupan por nombre normalizado y se muestran prolijas.
 const normOf = t => String(t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/\s+/g, ' ').trim();
 const MINUSC = { DE: 1, DEL: 1, Y: 1, LA: 1, EL: 1, LOS: 1, LAS: 1 };
@@ -260,11 +271,12 @@ function ultimosMovimientosHtml(movs) {
   if (!movs.length) return '<p class="vacio">Todavía no hay movimientos detectados. El sistema consulta al municipio cada hora.</p>';
   return '<ul class="movs">' + movs.map(m => {
     const cobrado = normOf(m.oficina) === 'COBRADO';
+    const est = DATA && DATA.estados.find(x => x.expediente === m.expediente), errado = est && est.pase_error_curso && String(m.id_curso) === String(est.pase_error_curso);
     const dias = m.dias_en_oficina_anterior !== '' && m.dias_en_oficina_anterior != null ? ` <small>(estuvo ${n(m.dias_en_oficina_anterior)} días hábiles en la anterior)</small>` : '';
     return `<li data-exp="${esc(m.expediente)}" class="${cobrado ? 'cobrado' : ''}">
       <span class="fecha">${n(m.fecha_pase)}${m.hora_pase ? '<small> ' + esc(m.hora_pase) + ' h</small>' : ''}</span>
       <span class="que"><span class="exp">${esc(m.expediente)}</span><span class="obra" title="${esc(m.nombre_obra)}">${esc(m.nombre_obra) || 'Expediente ya cobrado o fuera de seguimiento'}</span>
-        <span class="paso">${pasoHtml(m, m.oficina_anterior, !cobrado && !m.recibido_en && !m.hora_pase && m.id_curso !== '' && m.id_curso != null)}${dias}</span>${m.comentarios ? '<small class="coment">' + esc(m.comentarios) + '</small>' : ''}</span>
+        <span class="paso">${pasoHtml(m, m.oficina_anterior, !cobrado && !m.recibido_en && !m.hora_pase && m.id_curso !== '' && m.id_curso != null)}${dias}${errado ? ' <b class="pase-error">(pase por error: no se cuenta)</b>' : ''}</span>${m.comentarios ? '<small class="coment">' + esc(m.comentarios) + '</small>' : ''}</span>
     </li>`;
   }).join('') + '</ul>';
 }
@@ -337,14 +349,14 @@ function renderLista() {
       <td class="num"><span class="exp">${esc(e.expediente)}</span></td>
       <td class="obra">${esc(e.nombre_obra)}<small>${catChip(e)}${esc(e.tipo_contrato)}${e.prioridad && e.prioridad !== 'Normal' ? ' · prioridad ' + esc(e.prioridad) : ''}</small></td>
       <td class="num">${pesos(e.monto)}${saldoTxt(e)}</td>
-      <td>${e.oficina_actual ? esc(e.ofNombre) + '<br><small>desde ' + n(e.desde) + (sinRecibir(e) ? ' · enviado, sin recibir' : '') + '</small>' : '<span class="chip">sin dato</span><br><small>' + esc(e.error) + '</small>'}</td>
+      <td>${e.oficina_actual ? esc(e.ofNombre) + '<br><small>desde ' + n(e.desde) + (sinRecibir(e) ? ' · enviado, sin recibir' : '') + '</small>' + paseErrorTxt(e) : '<span class="chip">sin dato</span><br><small>' + esc(e.error) + '</small>'}</td>
       <td class="num">${e.oficina_actual ? `<span class="chip ${semaforo(e)}">${n(e.dias_quieto)}</span>` : ''}</td>
       <td>${esc(e.etapa || '')}</td>
       <td class="num">${proy(e)}</td>
       <td class="num">${n(e.fecha_cobro_est)}</td></tr>`).join('');
   const cards = lista.map(e => `<li class="${semaforo(e)}${cobrable(e) ? ' cobrable' : ''}" data-exp="${esc(e.expediente)}">
       <span class="exp">${esc(e.expediente)}</span><b>${esc(e.nombre_obra)}</b>${e.categoria ? '<span>' + catChip(e) + '</span>' : ''}<span>${pesos(e.monto)}${saldoTxt(e)}</span>
-      <span>${e.oficina_actual ? esc(e.ofNombre) + (sinRecibir(e) ? ' (enviado, sin recibir)' : '') + ' · ' + n(e.dias_quieto) + ' días hábiles ahí' : 'Sin dato: ' + esc(e.error)}</span>
+      <span>${e.oficina_actual ? esc(e.ofNombre) + (sinRecibir(e) ? ' (enviado, sin recibir)' : '') + ' · ' + n(e.dias_quieto) + ' días hábiles ahí' : 'Sin dato: ' + esc(e.error)}</span>${paseErrorTxt(e)}
       <span>${num(e.dias_restantes_est) != null ? 'Faltan ~' + n(e.dias_restantes_est) + ' días hábiles (' + n(e.fecha_cobro_est) + ')' + (e.calidad_estimacion === 'debil' ? ' · estimación débil' : '') : esc(e.etapa || '')}</span></li>`).join('');
   $('#vista').innerHTML = `
     ${filtrosHtml(lista)}
@@ -464,6 +476,9 @@ function pintarFicha(f) {
   const e = Object.assign({}, f.estado);
   e.ofNombre = e.oficina_actual ? bonitoOf(e.oficina_actual) : '';
   const movs = (f.movimientos || []).slice().sort((a, b) => fechaKey(a.fecha_pase).localeCompare(fechaKey(b.fecha_pase)));
+  // Sin el pase por error, para calcular dónde y desde cuándo está (en el recorrido se muestra igual, marcado).
+  const errado = m => e.pase_error_curso && String(m.id_curso) === String(e.pase_error_curso);
+  const movsVale = movs.filter(m => !errado(m));
   const sem = semaforo(e);
   $('#vista').innerHTML = `<button class="volver" id="volver">← Volver</button>
     <p class="exp-grande">Expediente ${esc(e.expediente)}</p>
@@ -475,7 +490,7 @@ function pintarFicha(f) {
             <dt>Expediente</dt><dd>${esc(e.expediente)}</dd>
             <dt>Monto</dt><dd>${pesos(e.monto)}${!Number(e.monto) ? ' <small>(sin monto en la planilla)</small>' : ''}</dd>
             <dt>Tipo</dt><dd>${e.categoria ? catChip(e) + '<br>' : ''}${esc(e.tipo_contrato || '—')}</dd>
-            <dt>Oficina actual</dt><dd class="estado ${sem}">${e.oficina_actual ? '<b>' + esc(e.ofNombre) + '</b> · ' + n(e.dias_quieto) + ' días hábiles<br>' + pasoHtml(llegadaActual(e, movs), oficinaAnterior(movs, e.oficina_actual), sinRecibir(e)) : 'Sin dato: ' + esc(e.error)}</dd>
+            <dt>Oficina actual</dt><dd class="estado ${sem}">${e.oficina_actual ? '<b>' + esc(e.ofNombre) + '</b> · ' + n(e.dias_quieto) + ' días hábiles<br>' + pasoHtml(llegadaActual(e, movsVale), oficinaAnterior(movsVale, e.oficina_actual), sinRecibir(e)) + paseErrorTxt(e) : 'Sin dato: ' + esc(e.error)}</dd>
             <dt>Etapa</dt><dd>${etapaFicha(e)}</dd>
             <dt>Cobro estimado</dt><dd>${num(e.dias_restantes_est) != null ? '<b>' + n(e.fecha_cobro_est) + '</b> · faltan ~' + n(e.dias_restantes_est) + ' días hábiles' + (e.calidad_estimacion === 'debil' ? ' <span class="chip debil">estimación débil</span>' : '') : 'Sin proyección' + (e.etapa === 'Fuera de ruta' ? ': la oficina no está en la ruta de cobro' : '')}</dd>
             <dt>Última consulta</dt><dd>${DATA && DATA.ultima_corrida ? corridaTxt(DATA.ultima_corrida) : n(e.ultima_consulta)}</dd>
@@ -483,7 +498,7 @@ function pintarFicha(f) {
         </div>
         ${ejecucionHtml(f)}
         <div class="card" style="margin-top:16px"><h2>Recorrido</h2>
-          ${f.movimientos ? '' : '<p class="vacio">Cargando recorrido…</p>'}<ol class="tiempo">${pasosRecorrido(movs).map((g, i, todos) => { const m = g.m, ult = i === todos.length - 1; return `<li class="${esc(m.origen)}${ult ? ' actual' : ''}">${pasoHtml(m, i ? todos[i - 1].m.oficina : '', ult && !g.internos.length && sinRecibir(e))}${m.dias_en_oficina_anterior !== '' && m.dias_en_oficina_anterior != null ? ' <small>(' + n(m.dias_en_oficina_anterior) + ' días en la anterior)</small>' : ''}${m.descripcion_api ? '<span class="coment">' + esc(m.descripcion_api) + '</span>' : ''}${g.internos.length ? '<small class="internos">Movimientos internos dentro de la oficina: ' + g.internos.map(x => { const [rf, rh] = x.recibido_en ? String(x.recibido_en).split(' ') : [x.fecha_pase, x.hora_pase]; return esc(String(rf || '').slice(0, 5)) + (rh ? ' ' + esc(rh) + ' h' : ''); }).join(' · ') + '</small>' : ''}</li>`; }).join('') || (f.movimientos ? '<li>Sin movimientos registrados</li>' : '')}</ol>
+          ${f.movimientos ? '' : '<p class="vacio">Cargando recorrido…</p>'}<ol class="tiempo">${pasosRecorrido(movs).map((g, i, todos) => { const m = g.m, ult = i === todos.length - 1; return `<li class="${esc(m.origen)}${ult ? ' actual' : ''}${errado(m) ? ' errado' : ''}">${pasoHtml(m, i ? todos[i - 1].m.oficina : '', ult && !g.internos.length && sinRecibir(e))}${errado(m) ? ' <b class="pase-error">(pase por error: no se cuenta)</b>' : ''}${m.dias_en_oficina_anterior !== '' && m.dias_en_oficina_anterior != null ? ' <small>(' + n(m.dias_en_oficina_anterior) + ' días en la anterior)</small>' : ''}${m.descripcion_api ? '<span class="coment">' + esc(m.descripcion_api) + '</span>' : ''}${g.internos.length ? '<small class="internos">Movimientos internos dentro de la oficina: ' + g.internos.map(x => { const [rf, rh] = x.recibido_en ? String(x.recibido_en).split(' ') : [x.fecha_pase, x.hora_pase]; return esc(String(rf || '').slice(0, 5)) + (rh ? ' ' + esc(rh) + ' h' : ''); }).join(' · ') + '</small>' : ''}</li>`; }).join('') || (f.movimientos ? '<li>Sin movimientos registrados</li>' : '')}</ol>
           <p><small>En gris: historia importada de la planilla. En negro: detectado por el bot.</small></p>
         </div>
       </div>
@@ -523,6 +538,7 @@ function ejecucionHtml(f) {
         <dt>Monto del contrato</dt><dd>${pesos(e.monto)}</dd>
         <dt>Certificados emitidos</dt><dd>${pesos(e.monto_certificado)}${e.nro_obra ? ' <small>(obra ' + esc(e.nro_obra) + ')</small>' : ''}</dd>
       </dl>
+      ${barraEjec(e)}
       ${certs.length ? '<ul class="certs">' + certs.map(c => `<li><span class="exp">${esc(c.expediente || 's/e')}</span><span class="obra">${esc(c.nombre)}</span><b>${pesos(c.monto)}</b><small>${esc(c.estado || '')}</small></li>`).join('') + '</ul>'
         : `<p><small>Todavía no se emitió ningún certificado${e.nro_obra ? ' de la obra ' + esc(e.nro_obra) : ''}.</small></p>`}
       ${estado}${boton}

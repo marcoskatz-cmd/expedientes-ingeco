@@ -307,3 +307,18 @@ table.tabla tr.cobrable td { background: var(--teal-suave); }
 .btn-marcar { display: block; width: 100%; min-height: 52px; margin-top: 12px; padding: 10px 16px; border-radius: 10px; border: 2px solid var(--azul); background: var(--azul); color: #fff; font: inherit; font-size: 17px; font-weight: 700; cursor: pointer; }
 .btn-marcar.sacar { background: var(--superficie); color: var(--azul); }
 .btn-marcar:disabled { opacity: .6; cursor: wait; }
+/* Contrato ejecutado en parte: barra de porcentaje. Teal = certificado; rayado = a ejecutar; teal claro = marcado. */
+.ejbar { display: block; margin-top: 6px; max-width: 320px; }
+.ejbar-b { display: flex; height: 10px; border-radius: 5px; overflow: hidden; background: var(--fondo-2); }
+.ejbar-b .c { background: var(--teal); }
+.ejbar-b .r { background: repeating-linear-gradient(45deg, var(--linea-fuerte) 0 4px, var(--fondo-2) 4px 8px); }
+.ejbar.marcado .ejbar-b .r { background: #7fc4ba; }
+.ejbar small { display: block; font-size: 14px; color: var(--texto-2); font-weight: 400; }
+.ejbar small b { color: var(--texto); }
+.ejbar.marcado small b { color: var(--teal); }
+table.tabla td.num .ejbar { margin-left: auto; text-align: right; }
+.ejec-card .ejbar { max-width: none; margin: 10px 0; }
+.ejec-card .ejbar-b { height: 14px; border-radius: 7px; }
+.pase-error { display: block; color: var(--ambar-texto); font-size: 14px; }
+b.pase-error { display: inline; }
+.tiempo li.errado { opacity: .75; text-decoration: line-through; text-decoration-color: var(--ambar); }
