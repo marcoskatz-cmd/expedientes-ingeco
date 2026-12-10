@@ -49,7 +49,7 @@ function pasoHtml(m, prevOf, pendiente) {
   if (!l.length) l.push('Pasó ' + elDia(fp) + (prev ? ' de ' + prev : '') + ' a ' + of);
   return l.join('<br>');
 }
-const semaforo = e => !e.oficina_actual ? 'gris' : (Number(e.dias_quieto) > DATA.umbral ? 'ambar' : 'teal');
+const semaforo = e => !e.oficina_actual ? 'gris' : (Number(e.dias_quieto) > (DATA ? DATA.umbral : Infinity) ? 'ambar' : 'teal');
 const fechaKey = s => { const m = String(s || '').match(/(\d{2})\/(\d{2})\/(\d{4})/); return m ? m[3] + m[2] + m[1] : ''; };
 
 function sinAcceso() { $('#vista').innerHTML = '<p class="vacio">Abrí este sistema desde la app INGECO.</p>'; }
@@ -77,11 +77,14 @@ async function cargar() {
     const igual = DATA && txt === ULTIMO_TXT;
     ULTIMO_TXT = txt;
     guardarCache(nuevo);
+    const sinDatosAntes = !DATA;
     if (!igual) { DATA = nuevo; prepararEstados(DATA); }
     $('#corrida').textContent = DATA.ultima_corrida ? 'Municipio consultado el ' + corridaTxt(DATA.ultima_corrida) : '';
     if (igual) return; // nada cambió: no se redibuja (no se pierde el scroll ni lo que estaba abierto)
     $('#avisos').innerHTML = DATA.avisos.filter(a => a.nivel === 'ERROR').map(a => `<div class="aviso">${esc(a.mensaje)}</div>`).join('');
     render();
+    // Ficha abierta desde un aviso antes de tener los datos: se repinta ahora con el semáforo y la última consulta.
+    if (sinDatosAntes && EN_FICHA && FICHAS[EN_FICHA]) pintarFicha(FICHAS[EN_FICHA]);
   } catch (e) {
     if (DATA) { $('#corrida').textContent = 'Sin conexión: mostrando datos guardados'; }
     else $('#vista').innerHTML = `<p class="vacio">No pude traer los datos: ${esc(e.message)}. Probá de nuevo en un rato.</p>`;
@@ -102,6 +105,7 @@ function activar(v, sinHistorial) {
   VISTA = v; EN_FICHA = null;
   document.querySelectorAll('nav.tabs button').forEach(x => x.classList.toggle('activo', x.dataset.v === v));
   if (!sinHistorial) history.pushState({ v }, '', '#' + v);
+  if (!DATA) $('#vista').innerHTML = '<p class="vacio">Cargando…</p>'; // volviendo de una ficha abierta antes de que lleguen los datos
   render(); window.scrollTo(0, 0);
 }
 // Botón "atrás" del celular o del navegador: vuelve a la vista anterior dentro del sistema en vez de salir.
@@ -109,7 +113,16 @@ window.addEventListener('popstate', ev => {
   const st = ev.state || { v: 'tablero' };
   if (st.v === 'ficha' && st.exp) ficha(st.exp, true); else activar(st.v || 'tablero', true);
 });
-history.replaceState({ v: 'tablero' }, '', '#tablero');
+// Link profundo desde un aviso de la app INGECO (?exp=241281/2026): abre esa ficha encima del tablero,
+// así "Volver" (o el atrás del celular) queda en el tablero de Expedientes y no sale a la app.
+const EXP_INICIAL = (() => {
+  try {
+    const u = new URL(location.href), exp = (u.searchParams.get('exp') || '').trim();
+    u.searchParams.delete('exp'); u.hash = '#tablero';
+    history.replaceState({ v: 'tablero' }, '', u.pathname + u.search + u.hash);
+    return exp;
+  } catch (e) { history.replaceState({ v: 'tablero' }, '', '#tablero'); return ''; }
+})();
 
 function barras(obj, total, tipo) {
   const items = Object.entries(obj).sort((a, b) => b[1].monto - a[1].monto);
@@ -495,6 +508,7 @@ if (window.INGECO_USUARIO && window.INGECO_USUARIO.es_admin && $('#btn-bot')) {
 if (!window.INGECO_USUARIO && !DEV) sinAcceso();
 else {
   mostrarCacheSiHay();
+  if (EXP_INICIAL) ficha(EXP_INICIAL);
   // Las estadísticas se traen por detrás apenas carga, así la pestaña abre al instante.
   cargar().then(() => api('estadisticas').then(x => { const habia = STATS; guardarStats(x); if (!habia) render(); }).catch(() => { }));
   setInterval(() => { if (document.visibilityState === 'visible') cargar(); }, 5 * 60 * 1000);
