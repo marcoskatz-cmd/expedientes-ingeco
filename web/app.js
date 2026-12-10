@@ -7,7 +7,7 @@ const STATS_KEY = 'expedientes_stats_v1';
 try { STATS = JSON.parse(localStorage.getItem(STATS_KEY) || 'null'); } catch (e) { STATS = null; }
 function guardarStats(s) { STATS = s; try { localStorage.setItem(STATS_KEY, JSON.stringify(s)); } catch (e) { } }
 const FICHAS = {}; // fichas ya vistas: se muestran al instante y se refrescan por detrás
-const F = { q: '', etapa: '', oficina: '', quietos: false, orden: 'dias_quieto', asc: false };
+const F = { q: '', etapa: '', oficina: '', quietos: false, cat: '', orden: 'dias_quieto', asc: false };
 
 async function api(accion, payload) {
   // dev=1: lee respuestas simuladas de tests/mock (solo para desarrollo local).
@@ -21,6 +21,31 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
 const n = esc;
 const pesos = v => '$ ' + Number(v || 0).toLocaleString('es-AR', { maximumFractionDigits: 0 });
 const num = v => (v === '' || v == null) ? null : Number(v);
+// Ejecutado / a ejecutar (10-dic-2026): solo se puede cobrar lo ejecutado. La categoría la infiere el servidor del nombre.
+const CAT = { certificado: 'Certificado', reconocimiento: 'Reconocimiento de servicio', redeterminacion: 'Redeterminación', fondo_reparo: 'Fondo de reparo', anticipo: 'Anticipo financiero', contrato: 'Contrato' };
+const CAT_PL = { certificado: 'Certificados', reconocimiento: 'Reconocimientos de servicio', redeterminacion: 'Redeterminaciones', fondo_reparo: 'Fondos de reparo', anticipo: 'Anticipos financieros', contrato: 'Contratos marcados como ejecutados' };
+// Certificados y reconocimientos: los más fáciles de cobrar, van resaltados.
+const cobrable = e => e.categoria === 'certificado' || e.categoria === 'reconocimiento';
+const esAEjecutar = e => Number(e.a_ejecutar) > 0;
+// Lo que falta cobrar: en un contrato, lo ya certificado vive en las filas de sus certificados (datos viejos: el monto).
+const pend = e => (e.ejecutado == null && e.a_ejecutar == null) ? Number(e.monto || 0) : Number(e.ejecutado || 0) + Number(e.a_ejecutar || 0);
+function estadoContrato(e) {
+  if (esAEjecutar(e)) return 'a ejecutar';
+  if (e.marcado_ejecutado) return 'marcado ejecutado';
+  if (e.ejecutado_completo) return 'ejecutado completo';
+  return Number(e.monto) ? 'ejecutado' : 'sin monto';
+}
+function catChip(e) {
+  if (!e.categoria) return '';
+  if (cobrable(e)) return `<span class="cat cobrable">★ ${esc(CAT[e.categoria])}</span>`;
+  if (e.categoria === 'contrato') return `<span class="cat contrato${esAEjecutar(e) ? '' : ' ok'}">Contrato · ${estadoContrato(e)}</span>`;
+  return `<span class="cat">${esc(CAT[e.categoria] || e.categoria)}</span>`;
+}
+// Debajo del monto de un contrato con certificados: cuánto le queda.
+function saldoTxt(e) {
+  if (e.categoria !== 'contrato' || !Number(e.monto_certificado)) return '';
+  return `<small class="saldo">${esAEjecutar(e) ? 'quedan ' + pesos(e.a_ejecutar) + ' a ejecutar' : estadoContrato(e)}</small>`;
+}
 // Las oficinas vienen con mayúsculas y tildes distintas según la fuente: se agrupan por nombre normalizado y se muestran prolijas.
 const normOf = t => String(t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/\s+/g, ' ').trim();
 const MINUSC = { DE: 1, DEL: 1, Y: 1, LA: 1, EL: 1, LOS: 1, LAS: 1 };
@@ -100,7 +125,7 @@ function render() {
   else renderStats();
 }
 
-function irALista(filtros) { Object.assign(F, { q: '', etapa: '', oficina: '', quietos: false }, filtros || {}); activar('lista'); }
+function irALista(filtros) { Object.assign(F, { q: '', etapa: '', oficina: '', quietos: false, cat: '' }, filtros || {}); activar('lista'); }
 function activar(v, sinHistorial) {
   VISTA = v; EN_FICHA = null;
   document.querySelectorAll('nav.tabs button').forEach(x => x.classList.toggle('activo', x.dataset.v === v));
@@ -130,7 +155,7 @@ function barras(obj, total, tipo) {
   return '<div class="barras">' + items.map(([k, v]) =>
     `<div class="fila" data-k="${esc(k)}" data-tipo="${tipo}" style="cursor:pointer"><span title="${esc(v.nombre)}">${esc(v.nombre) || 'Sin dato'} <small>(${v.cant})</small></span><div class="barra"><i style="width:${total ? v.monto / total * 100 : 0}%"></i></div><b>${pesos(v.monto)}</b></div>`).join('') + '</div>';
 }
-function acum(obj, key, nombre, e) { const o = obj[key] = obj[key] || { nombre, monto: 0, cant: 0 }; o.monto += Number(e.monto || 0); o.cant++; }
+function acum(obj, key, nombre, e) { const o = obj[key] = obj[key] || { nombre, monto: 0, cant: 0 }; o.monto += pend(e); o.cant++; }
 function enlazarBarras() {
   document.querySelectorAll('.fila[data-k]').forEach(f => f.onclick = () => irALista(f.dataset.tipo === 'etapa' ? { etapa: f.dataset.k } : { oficina: f.dataset.k }));
 }
@@ -145,15 +170,16 @@ function renderTablero() {
   const porOficina = {};
   act.forEach(e => acum(porOficina, e.ofKey, e.ofNombre, e));
   const quietos = act.filter(e => Number(e.dias_quieto) > DATA.umbral).sort((a, b) => Number(b.dias_quieto) - Number(a.dias_quieto));
-  const total = act.reduce((s, e) => s + Number(e.monto), 0);
+  const total = act.reduce((s, e) => s + pend(e), 0);
   const sinDato = DATA.estados.filter(e => !e.oficina_actual);
   const sinMonto = act.filter(e => !Number(e.monto)).length;
   const enCobro = act.filter(e => e.etapa === 'Cobro');
   $('#vista').innerHTML = `
+    ${cobroHtml(act)}
     <section class="tiles">
       <div class="tile click" data-ir="{}"><small>A cobrar</small><b>${pesos(total)}</b><span>${act.length} expedientes${sinMonto ? ' · ' + sinMonto + ' sin monto cargado' : ''}</span></div>
-      <div class="tile click ${quietos.length ? 'ambar' : ''}" data-ir='{"quietos":true}'><small>Quietos más de ${n(DATA.umbral)} días hábiles</small><b>${quietos.length}</b><span>${pesos(quietos.reduce((s, e) => s + Number(e.monto), 0))}</span></div>
-      <div class="tile click teal" data-ir='{"etapa":"Cobro"}'><small>En Tesorería (por cobrar)</small><b>${enCobro.length}</b><span>${pesos(enCobro.reduce((s, e) => s + Number(e.monto), 0))}</span></div>
+      <div class="tile click ${quietos.length ? 'ambar' : ''}" data-ir='{"quietos":true}'><small>Quietos más de ${n(DATA.umbral)} días hábiles</small><b>${quietos.length}</b><span>${pesos(quietos.reduce((s, e) => s + pend(e), 0))}</span></div>
+      <div class="tile click teal" data-ir='{"etapa":"Cobro"}'><small>En Tesorería (por cobrar)</small><b>${enCobro.length}</b><span>${pesos(enCobro.reduce((s, e) => s + pend(e), 0))}</span></div>
       ${sinDato.length ? `<div class="tile"><small>Sin dato del municipio</small><b>${sinDato.length}</b><span>no encontrados o con error</span></div>` : ''}
     </section>
     ${lineaMini(act)}
@@ -163,12 +189,34 @@ function renderTablero() {
       <div class="card"><h2>Más tiempo quietos</h2>${miniLista(quietos.slice(0, 8), e => `<b>${n(e.dias_quieto)} días quieto</b><br><small>${pesos(e.monto)}</small>`)}</div>
     </div>`;
   document.querySelectorAll('.tile[data-ir]').forEach(t => t.onclick = () => irALista(JSON.parse(t.dataset.ir)));
+  document.querySelectorAll('.cobro-cats li').forEach(li => li.onclick = () => irALista({ cat: li.dataset.cat === 'contrato' ? 'ejecutado' : li.dataset.cat }));
   document.querySelectorAll('.mini li').forEach(li => li.onclick = () => ficha(li.dataset.exp));
   document.querySelectorAll('.of-cab').forEach(c => c.onclick = () => { const d = c.nextElementSibling; d.hidden = !d.hidden; c.classList.toggle('abierto', !d.hidden); });
   document.querySelectorAll('.of-det li').forEach(li => li.onclick = ev => { ev.stopPropagation(); ficha(li.dataset.exp); });
   document.querySelectorAll('.movs li').forEach(li => li.onclick = () => ficha(li.dataset.exp));
   document.querySelectorAll('.lm-est[data-of]').forEach(b => b.onclick = () => irALista({ oficina: b.dataset.of }));
   const lm = $('#lm-ver'); if (lm) lm.onclick = () => activar('mapa');
+}
+
+// Arriba del tablero: lo que se puede cobrar (ejecutado) y lo que todavía no (a ejecutar), con el detalle por categoría.
+function cobroHtml(act) {
+  if (!act.some(e => e.categoria)) return '';   // datos guardados de antes de esta versión
+  const ej = act.filter(e => Number(e.ejecutado) > 0), ae = act.filter(esAEjecutar);
+  const sEj = ej.reduce((s, e) => s + Number(e.ejecutado), 0), sAe = ae.reduce((s, e) => s + Number(e.a_ejecutar), 0), tot = sEj + sAe;
+  const porCat = {};
+  ej.forEach(e => { const o = porCat[e.categoria] = porCat[e.categoria] || { n: 0, m: 0 }; o.n++; o.m += Number(e.ejecutado); });
+  const orden = ['certificado', 'reconocimiento', 'redeterminacion', 'fondo_reparo', 'anticipo', 'contrato'];
+  const pct = x => tot ? (x / tot * 100).toFixed(1) : 0;
+  return `<div class="card cobro">
+      <h2>¿Qué se puede cobrar?</h2>
+      <div class="cobro-tiles">
+        <div class="tile click ejec" data-ir='{"cat":"ejecutado"}'><small>Ejecutado · se puede cobrar</small><b>${pesos(sEj)}</b><span>${ej.length} expedientes</span></div>
+        <div class="tile click aejec" data-ir='{"cat":"a_ejecutar"}'><small>A ejecutar · todavía no se cobra</small><b>${pesos(sAe)}</b><span>${ae.length} contrato${ae.length === 1 ? '' : 's'} sin certificar del todo</span></div>
+      </div>
+      ${tot ? `<div class="cobro-barra" title="${pct(sEj)}% ejecutado"><i class="ej" style="width:${pct(sEj)}%"></i><i class="ae" style="width:${pct(sAe)}%"></i></div>` : ''}
+      ${ej.length ? `<ul class="cobro-cats">${orden.filter(k => porCat[k]).map(k => `<li data-cat="${k}" class="${k === 'certificado' || k === 'reconocimiento' ? 'cobrable' : ''}"><span>${k === 'certificado' || k === 'reconocimiento' ? '★ ' : ''}${CAT_PL[k]} <small>(${porCat[k].n})</small></span><b>${pesos(porCat[k].m)}</b></li>`).join('')}</ul>` : ''}
+      <p><small>Solo se cobra lo ejecutado. Un contrato pasa a ejecutado a medida que se emiten sus certificados (o si Marcos o Agustín lo marcan). ★ = certificados y reconocimientos, los más fáciles de cobrar.</small></p>
+    </div>`;
 }
 
 // Línea chica del tablero: las oficinas del camino de cobro como estaciones, con cuántos expedientes hay en cada una.
@@ -237,7 +285,8 @@ function porOficinaDesplegable(act, porOficina, total) {
 
 function pasaFiltros(e) {
   const q = F.q.toLowerCase();
-  return (!q || (e.nombre_obra + ' ' + e.expediente + ' ' + e.oficina_actual + ' ' + e.tipo_contrato).toLowerCase().includes(q)) &&
+  return (!q || (e.nombre_obra + ' ' + e.expediente + ' ' + e.oficina_actual + ' ' + e.tipo_contrato + ' ' + (CAT[e.categoria] || '')).toLowerCase().includes(q)) &&
+    (!F.cat || (F.cat === 'ejecutado' ? Number(e.ejecutado) > 0 : F.cat === 'a_ejecutar' ? esAEjecutar(e) : e.categoria === F.cat)) &&
     (!F.etapa || (e.etapa || '') === F.etapa) &&
     (!F.oficina || e.ofKey === F.oficina) &&
     (!F.quietos || Number(e.dias_quieto) > DATA.umbral);
@@ -252,23 +301,25 @@ function filtrosHtml(lista) {
   DATA.estados.forEach(e => { if (e.ofKey) oficinas[e.ofKey] = e.ofNombre; });
   return `<div class="filtros">
       <input id="f-q" placeholder="Buscar obra, expediente, oficina o tipo" value="${esc(F.q)}">
+      <select id="f-cat"><option value="">Todo (ejecutado y a ejecutar)</option>${[['ejecutado', 'Ejecutado · se puede cobrar'], ['a_ejecutar', 'A ejecutar'], ['certificado', '★ Certificados'], ['reconocimiento', '★ Reconocimientos'], ['redeterminacion', 'Redeterminaciones'], ['contrato', 'Contratos'], ['fondo_reparo', 'Fondos de reparo'], ['anticipo', 'Anticipos']].map(([k, t]) => `<option value="${k}" ${F.cat === k ? 'selected' : ''}>${t}</option>`).join('')}</select>
       <select id="f-etapa"><option value="">Todas las etapas</option>${etapas.map(x => `<option ${F.etapa === x ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>
       <select id="f-of"><option value="">Todas las oficinas</option>${Object.entries(oficinas).sort((a, b) => a[1].localeCompare(b[1])).map(([k, v]) => `<option value="${esc(k)}" ${F.oficina === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>
       <label><input type="checkbox" id="f-quietos" ${F.quietos ? 'checked' : ''}> Solo quietos</label>
-      <span class="chip">${lista.length} de ${DATA.estados.length} · ${pesos(lista.reduce((s, e) => s + Number(e.monto || 0), 0))}</span>
+      <span class="chip">${lista.length} de ${DATA.estados.length} · ${pesos(lista.reduce((s, e) => s + (F.cat === 'ejecutado' ? Number(e.ejecutado || 0) : F.cat === 'a_ejecutar' ? Number(e.a_ejecutar || 0) : pend(e)), 0))}</span>
     </div>`;
 }
 function enlazarFiltros(redibujar) {
   const inp = $('#f-q');
   // Espera a que se deje de tipear un instante antes de redibujar, así no se traba al escribir.
   inp.oninput = ev => { F.q = ev.target.value; clearTimeout(enlazarFiltros.t); enlazarFiltros.t = setTimeout(() => { const pos = inp.selectionStart; redibujar(); const i2 = $('#f-q'); i2.focus(); i2.setSelectionRange(pos, pos); }, 180); };
+  $('#f-cat').onchange = ev => { F.cat = ev.target.value; redibujar(); };
   $('#f-etapa').onchange = ev => { F.etapa = ev.target.value; redibujar(); };
   $('#f-of').onchange = ev => { F.oficina = ev.target.value; redibujar(); };
   $('#f-quietos').onchange = ev => { F.quietos = ev.target.checked; redibujar(); };
 }
 
 // Cartel cuando no hay nada: si la culpa es solo la oficina elegida, se dice así.
-const vacioTxt = () => F.oficina && !F.q && !F.etapa && !F.quietos ? 'No hay expedientes en esta oficina' : 'Nada que mostrar';
+const vacioTxt = () => F.oficina && !F.q && !F.etapa && !F.quietos && !F.cat ? 'No hay expedientes en esta oficina' : 'Nada que mostrar';
 function filtrar() {
   const lista = DATA.estados.filter(pasaFiltros);
   const col = F.orden;
@@ -282,17 +333,17 @@ function renderLista() {
   const cols = [['expediente', 'Expediente'], ['nombre_obra', 'Obra'], ['monto', 'Monto'], ['oficina_actual', 'Oficina actual'], ['dias_quieto', 'Días ahí'], ['etapa', 'Etapa'], ['dias_restantes_est', 'Faltan (d. háb.)'], ['fecha_cobro_est', 'Cobro est.']];
   const th = cols.map(([k, t]) => `<th data-col="${k}" class="${F.orden === k ? 'orden' + (F.asc ? ' asc' : '') : ''}">${t}</th>`).join('');
   const proy = e => num(e.dias_restantes_est) != null ? `~${n(e.dias_restantes_est)}${e.calidad_estimacion === 'debil' ? ' <span class="chip debil">débil</span>' : ''}` : '';
-  const filas = lista.map(e => `<tr class="item ${semaforo(e)}" data-exp="${esc(e.expediente)}">
+  const filas = lista.map(e => `<tr class="item ${semaforo(e)}${cobrable(e) ? ' cobrable' : ''}" data-exp="${esc(e.expediente)}">
       <td class="num"><span class="exp">${esc(e.expediente)}</span></td>
-      <td class="obra">${esc(e.nombre_obra)}<small>${esc(e.tipo_contrato)}${e.prioridad && e.prioridad !== 'Normal' ? ' · prioridad ' + esc(e.prioridad) : ''}</small></td>
-      <td class="num">${pesos(e.monto)}</td>
+      <td class="obra">${esc(e.nombre_obra)}<small>${catChip(e)}${esc(e.tipo_contrato)}${e.prioridad && e.prioridad !== 'Normal' ? ' · prioridad ' + esc(e.prioridad) : ''}</small></td>
+      <td class="num">${pesos(e.monto)}${saldoTxt(e)}</td>
       <td>${e.oficina_actual ? esc(e.ofNombre) + '<br><small>desde ' + n(e.desde) + (sinRecibir(e) ? ' · enviado, sin recibir' : '') + '</small>' : '<span class="chip">sin dato</span><br><small>' + esc(e.error) + '</small>'}</td>
       <td class="num">${e.oficina_actual ? `<span class="chip ${semaforo(e)}">${n(e.dias_quieto)}</span>` : ''}</td>
       <td>${esc(e.etapa || '')}</td>
       <td class="num">${proy(e)}</td>
       <td class="num">${n(e.fecha_cobro_est)}</td></tr>`).join('');
-  const cards = lista.map(e => `<li class="${semaforo(e)}" data-exp="${esc(e.expediente)}">
-      <span class="exp">${esc(e.expediente)}</span><b>${esc(e.nombre_obra)}</b><span>${pesos(e.monto)}</span>
+  const cards = lista.map(e => `<li class="${semaforo(e)}${cobrable(e) ? ' cobrable' : ''}" data-exp="${esc(e.expediente)}">
+      <span class="exp">${esc(e.expediente)}</span><b>${esc(e.nombre_obra)}</b>${e.categoria ? '<span>' + catChip(e) + '</span>' : ''}<span>${pesos(e.monto)}${saldoTxt(e)}</span>
       <span>${e.oficina_actual ? esc(e.ofNombre) + (sinRecibir(e) ? ' (enviado, sin recibir)' : '') + ' · ' + n(e.dias_quieto) + ' días hábiles ahí' : 'Sin dato: ' + esc(e.error)}</span>
       <span>${num(e.dias_restantes_est) != null ? 'Faltan ~' + n(e.dias_restantes_est) + ' días hábiles (' + n(e.fecha_cobro_est) + ')' + (e.calidad_estimacion === 'debil' ? ' · estimación débil' : '') : esc(e.etapa || '')}</span></li>`).join('');
   $('#vista').innerHTML = `
@@ -316,7 +367,7 @@ function renderIndice() {
     ${filtrosHtml(lista)}
     <div class="indice">
       <div class="idx-cab">${cab}</div>
-      ${lista.map(e => `<div class="idx-fila ${semaforo(e)}" data-exp="${esc(e.expediente)}"><span class="obra" title="${esc(e.nombre_obra)}">${esc(e.nombre_obra) || '—'}</span><span class="der"><span class="exp">${esc(e.expediente)}</span><b>${pesos(e.monto)}</b></span></div>`).join('') || `<p class="vacio">${vacioTxt()}</p>`}
+      ${lista.map(e => `<div class="idx-fila ${semaforo(e)}${cobrable(e) ? ' cobrable' : ''}" data-exp="${esc(e.expediente)}"><span class="obra" title="${esc(e.nombre_obra)}">${cobrable(e) ? '<span class="estrella" title="' + esc(CAT[e.categoria]) + '">★</span> ' : ''}${esc(e.nombre_obra) || '—'}</span><span class="der"><span class="exp">${esc(e.expediente)}</span><b>${pesos(e.monto)}</b></span></div>`).join('') || `<p class="vacio">${vacioTxt()}</p>`}
     </div>`;
   enlazarFiltros(renderIndice);
   document.querySelectorAll('.idx-cab [data-col]').forEach(t => t.onclick = () => { if (IDX.orden === t.dataset.col) IDX.asc = !IDX.asc; else { IDX.orden = t.dataset.col; IDX.asc = t.dataset.col !== 'monto'; } renderIndice(); });
@@ -338,13 +389,13 @@ function renderMapa() {
   // Expedientes que no están en un paso del circuito: al final, aparte, agrupados por oficina.
   const fuera = [], vistas = {};
   act.forEach(e => { if (!pasoDe(e, paradas) && !vistas[e.ofKey]) { vistas[e.ofKey] = 1; fuera.push({ k: e.ofKey, nombre: e.ofNombre, fuera: true }); } });
-  const ficha1 = e => `<button class="mp-exp ${semaforo(e)}" data-exp="${esc(e.expediente)}" title="${esc(e.nombre_obra)}"><span class="exp">${esc(e.expediente)}</span><small>${n(e.dias_quieto)} d · ${pesos(e.monto)}</small></button>`;
+  const ficha1 = e => `<button class="mp-exp ${semaforo(e)}" data-exp="${esc(e.expediente)}" title="${esc(e.nombre_obra)}"><span class="exp">${cobrable(e) ? '★ ' : ''}${esc(e.expediente)}</span><small>${n(e.dias_quieto)} d · ${pesos(pend(e))}</small></button>`;
   const orden = (a, b) => Number(b.dias_quieto) - Number(a.dias_quieto);
   const iniCert = Number((STATS && STATS.inicio_certificados) ?? -1);
   const parada = p => {
     const aca = act.filter(e => p.fuera ? (!pasoDe(e, paradas) && e.ofKey === p.k) : pasoDe(e, paradas) === p);
     const llegando = aca.filter(sinRecibir).sort(orden), adentro = aca.filter(e => !sinRecibir(e)).sort(orden);
-    const monto = aca.reduce((s, e) => s + Number(e.monto || 0), 0);
+    const monto = aca.reduce((s, e) => s + pend(e), 0);
     const nom = p.nombre + (p.veces > 1 ? ' <small class="mp-vez">' + vezTxt(p) + '</small>' : '');
     const etapa = !p.fuera && (p.i === 0 || paradas[p.i - 1].etapa !== p.etapa) ? `<div class="mp-etapa">Etapa ${esc(p.etapa)}</div>` : '';
     const cert = !p.fuera && p.i === iniCert ? '<div class="mp-cert">Acá entran directo los certificados y fondos de reparo</div>' : '';
@@ -423,13 +474,14 @@ function pintarFicha(f) {
           <dl class="datos">
             <dt>Expediente</dt><dd>${esc(e.expediente)}</dd>
             <dt>Monto</dt><dd>${pesos(e.monto)}${!Number(e.monto) ? ' <small>(sin monto en la planilla)</small>' : ''}</dd>
-            <dt>Tipo</dt><dd>${esc(e.tipo_contrato || '—')}</dd>
+            <dt>Tipo</dt><dd>${e.categoria ? catChip(e) + '<br>' : ''}${esc(e.tipo_contrato || '—')}</dd>
             <dt>Oficina actual</dt><dd class="estado ${sem}">${e.oficina_actual ? '<b>' + esc(e.ofNombre) + '</b> · ' + n(e.dias_quieto) + ' días hábiles<br>' + pasoHtml(llegadaActual(e, movs), oficinaAnterior(movs, e.oficina_actual), sinRecibir(e)) : 'Sin dato: ' + esc(e.error)}</dd>
             <dt>Etapa</dt><dd>${etapaFicha(e)}</dd>
             <dt>Cobro estimado</dt><dd>${num(e.dias_restantes_est) != null ? '<b>' + n(e.fecha_cobro_est) + '</b> · faltan ~' + n(e.dias_restantes_est) + ' días hábiles' + (e.calidad_estimacion === 'debil' ? ' <span class="chip debil">estimación débil</span>' : '') : 'Sin proyección' + (e.etapa === 'Fuera de ruta' ? ': la oficina no está en la ruta de cobro' : '')}</dd>
             <dt>Última consulta</dt><dd>${DATA && DATA.ultima_corrida ? corridaTxt(DATA.ultima_corrida) : n(e.ultima_consulta)}</dd>
           </dl>
         </div>
+        ${ejecucionHtml(f)}
         <div class="card" style="margin-top:16px"><h2>Recorrido</h2>
           ${f.movimientos ? '' : '<p class="vacio">Cargando recorrido…</p>'}<ol class="tiempo">${pasosRecorrido(movs).map((g, i, todos) => { const m = g.m, ult = i === todos.length - 1; return `<li class="${esc(m.origen)}${ult ? ' actual' : ''}">${pasoHtml(m, i ? todos[i - 1].m.oficina : '', ult && !g.internos.length && sinRecibir(e))}${m.dias_en_oficina_anterior !== '' && m.dias_en_oficina_anterior != null ? ' <small>(' + n(m.dias_en_oficina_anterior) + ' días en la anterior)</small>' : ''}${m.descripcion_api ? '<span class="coment">' + esc(m.descripcion_api) + '</span>' : ''}${g.internos.length ? '<small class="internos">Movimientos internos dentro de la oficina: ' + g.internos.map(x => { const [rf, rh] = x.recibido_en ? String(x.recibido_en).split(' ') : [x.fecha_pase, x.hora_pase]; return esc(String(rf || '').slice(0, 5)) + (rh ? ' ' + esc(rh) + ' h' : ''); }).join(' · ') + '</small>' : ''}</li>`; }).join('') || (f.movimientos ? '<li>Sin movimientos registrados</li>' : '')}</ol>
           <p><small>En gris: historia importada de la planilla. En negro: detectado por el bot.</small></p>
@@ -437,6 +489,44 @@ function pintarFicha(f) {
       </div>
     </div>`;
   $('#volver').onclick = () => history.back();
+  const bm = $('#btn-marcar');
+  if (bm) bm.onclick = async () => {
+    const si = bm.dataset.si === '1';
+    if (!confirm(si ? '¿Marcar este contrato como ejecutado?\n\nEl saldo pasa a "se puede cobrar".' : '¿Sacar la marca de ejecutado?\n\nEl saldo vuelve a "a ejecutar".')) return;
+    bm.disabled = true; bm.textContent = 'Guardando…';
+    try { await api('marcar_ejecutado', { expediente: e.expediente, ejecutado: si }); delete FICHAS[e.expediente]; await cargar(); ficha(e.expediente, true); }
+    catch (x) { bm.disabled = false; bm.textContent = 'No se pudo: ' + x.message; }
+  };
+}
+
+// ¿Se puede cobrar? En un contrato: monto, certificados emitidos de la obra, saldo y el botón para marcarlo ejecutado.
+function ejecucionHtml(f) {
+  const e = f.estado;
+  if (!e.categoria) return '';
+  if (e.categoria !== 'contrato') return `<div class="card ejec-card${cobrable(e) ? ' cobrable' : ''}" style="margin-top:16px"><h2>¿Se puede cobrar?</h2>
+      <p class="ejec-si">✔ Sí, ${pesos(e.ejecutado)}: ${e.categoria === 'redeterminacion' ? 'una redeterminación es posterior al contrato, ya está ejecutada' : 'ya está ejecutado'}.</p>
+      ${cobrable(e) ? '<p><small>★ ' + esc(CAT[e.categoria]) + ': de lo más fácil de cobrar.</small></p>' : ''}</div>`;
+  let certs = [];
+  try { certs = JSON.parse(e.certificados || '[]'); } catch (x) { certs = []; }
+  const marca = (f.gestiones || []).filter(g => g.tipo === 'ejecutado' || g.tipo === 'no ejecutado').pop();
+  const saldo = Number(e.ejecutado || 0) + Number(e.a_ejecutar || 0);
+  let estado;
+  if (e.ejecutado_completo) estado = '<p class="ejec-si">✔ Ejecutado completo: los certificados cubren todo el contrato.</p>';
+  else if (e.marcado_ejecutado) estado = `<p class="ejec-si">✔ Marcado como ejecutado${marca && marca.tipo === 'ejecutado' ? ' por ' + esc(marca.nombre) + ' el ' + esc(marca.fecha) : ''}: los <b>${pesos(saldo)}</b> que faltan certificar se pueden cobrar.</p>`;
+  else if (esAEjecutar(e)) estado = `<p class="ejec-no">Quedan <b>${pesos(e.a_ejecutar)}</b> a ejecutar: no se pueden cobrar hasta que se emitan los certificados.</p>`;
+  else estado = '<p><small>El contrato no tiene monto cargado en la planilla.</small></p>';
+  const boton = DATA && DATA.puede_marcar && !e.ejecutado_completo && saldo > 0
+    ? `<button class="btn-marcar${e.marcado_ejecutado ? ' sacar' : ''}" id="btn-marcar" data-si="${e.marcado_ejecutado ? '0' : '1'}">${e.marcado_ejecutado ? 'Sacar la marca de ejecutado' : 'Marcar como ejecutado'}</button>
+       <p><small>${e.marcado_ejecutado ? 'Si la obra en realidad no se terminó, sacale la marca.' : 'Usalo cuando la obra ya se hizo pero los certificados todavía no salieron.'}</small></p>` : '';
+  return `<div class="card ejec-card" style="margin-top:16px"><h2>¿Se puede cobrar?</h2>
+      <dl class="datos">
+        <dt>Monto del contrato</dt><dd>${pesos(e.monto)}</dd>
+        <dt>Certificados emitidos</dt><dd>${pesos(e.monto_certificado)}${e.nro_obra ? ' <small>(obra ' + esc(e.nro_obra) + ')</small>' : ''}</dd>
+      </dl>
+      ${certs.length ? '<ul class="certs">' + certs.map(c => `<li><span class="exp">${esc(c.expediente || 's/e')}</span><span class="obra">${esc(c.nombre)}</span><b>${pesos(c.monto)}</b><small>${esc(c.estado || '')}</small></li>`).join('') + '</ul>'
+        : `<p><small>Todavía no se emitió ningún certificado${e.nro_obra ? ' de la obra ' + esc(e.nro_obra) : ''}.</small></p>`}
+      ${estado}${boton}
+    </div>`;
 }
 
 // Estadísticas: se muestran al instante las últimas traídas y se refrescan por detrás.
@@ -488,7 +578,7 @@ function pintarStats(s) {
         <div class="barras">${ofs.map(o => `<div class="fila"><span title="${esc(bonitoOf(o.nombre_canonico))}">${esc(bonitoOf(o.nombre_canonico))}</span><div class="barra"><i style="width:${Number(o.mediana_dias) / max * 100}%${prov(o) ? ';opacity:.4' : ''}"></i></div><b>${prov(o) ? '"' + n(o.mediana_dias) + ' d"' : n(o.mediana_dias) + ' d'} · ${casosTxt(normOf(o.nombre_canonico), Number(o.casos))}</b></div>`).join('') || '<p class="vacio">Todavía no hay historia suficiente.</p>'}</div>
         <p><small>Entre comillas: menos de ${n(s.min_casos || 5)} casos, dato provisorio; no se usa para proyectar y la estimación queda marcada como débil. Los días de una oficina se miden cuando el expediente sale de ella.</small></p>
       </div>
-      <div class="card"><h2>Dónde está la plata hoy</h2>${barras(porOf, act.reduce((s, e) => s + Number(e.monto), 0), 'oficina')}</div>
+      <div class="card"><h2>Dónde está la plata hoy</h2>${barras(porOf, act.reduce((s, e) => s + pend(e), 0), 'oficina')}</div>
     </div>`;
   enlazarBarras();
 }
