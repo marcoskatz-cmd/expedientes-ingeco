@@ -489,7 +489,7 @@ function pintarFicha(f) {
           <dl class="datos">
             <dt>Expediente</dt><dd>${esc(e.expediente)}</dd>
             <dt>Monto</dt><dd>${pesos(e.monto)}${!Number(e.monto) ? ' <small>(sin monto en la planilla)</small>' : ''}</dd>
-            <dt>Tipo</dt><dd>${e.categoria ? catChip(e) + '<br>' : ''}${esc(e.tipo_contrato || '—')}</dd>
+            <dt>Tipo</dt><dd>${e.categoria ? catChip(e) + '<br>' : ''}${esc(e.tipo_contrato || '—')}${categoriaCorrHtml(f, e)}</dd>
             <dt>Oficina actual</dt><dd class="estado ${sem}">${e.oficina_actual ? '<b>' + esc(e.ofNombre) + '</b> · ' + n(e.dias_quieto) + ' días hábiles<br>' + pasoHtml(llegadaActual(e, movsVale), oficinaAnterior(movsVale, e.oficina_actual), sinRecibir(e)) + paseErrorTxt(e) + paseErrorBoton(f, e, movs) : 'Sin dato: ' + esc(e.error)}</dd>
             <dt>Etapa</dt><dd>${etapaFicha(e)}</dd>
             <dt>Cobro estimado</dt><dd>${num(e.dias_restantes_est) != null ? '<b>' + n(e.fecha_cobro_est) + '</b> · faltan ~' + n(e.dias_restantes_est) + ' días hábiles' + (e.calidad_estimacion === 'debil' ? ' <span class="chip debil">estimación débil</span>' : '') : 'Sin proyección' + (e.etapa === 'Fuera de ruta' ? ': la oficina no está en la ruta de cobro' : '')}</dd>
@@ -504,6 +504,7 @@ function pintarFicha(f) {
       </div>
     </div>`;
   $('#volver').onclick = () => history.back();
+  conectarCorrecciones(e);
   const bp = $('#btn-pase-error');
   if (bp) bp.onclick = async () => {
     const si = bp.dataset.si === '1';
@@ -521,6 +522,60 @@ function pintarFicha(f) {
     catch (x) { bm.disabled = false; bm.textContent = 'No se pudo: ' + x.message; }
   };
 }
+
+// ── Correcciones a mano (Marcos y Agustín): qué es el expediente y qué certificados son del contrato ──
+function categoriaCorrHtml(f, e) {
+  if (!e.categoria) return '';
+  const marca = (f.gestiones || []).filter(g => g.tipo === 'categoria').pop();
+  const nota = e.categoria_manual && marca && marca.valor ? `<small class="corr-nota">Puesto a mano por ${esc(marca.nombre)} el ${esc(marca.fecha)} (por el nombre sería ${esc(CAT[e.categoria_auto] || e.categoria_auto)}).</small>` : '';
+  if (!(DATA && DATA.puede_marcar) || !e.categoria_auto) return nota;
+  const ops = [`<option value=""${e.categoria_manual ? '' : ' selected'}>Lo que dice el nombre (${esc(CAT[e.categoria_auto] || e.categoria_auto)})</option>`]
+    .concat(Object.keys(CAT).map(k => `<option value="${k}"${e.categoria_manual === k ? ' selected' : ''}>${esc(CAT[k])}</option>`));
+  return nota + `<label class="corr">Corregir qué es<select id="sel-cat">${ops.join('')}</select></label>`;
+}
+
+async function correccion(boton, accion, payload, exp) {
+  if (boton) { boton.disabled = true; boton.dataset.txt = boton.textContent; boton.textContent = 'Guardando…'; }
+  try { await api(accion, payload); delete FICHAS[exp]; await cargar(); ficha(exp, true); }
+  catch (x) { if (boton) { boton.disabled = false; boton.textContent = 'No se pudo: ' + x.message; } else alert('No se pudo: ' + x.message); }
+}
+
+function conectarCorrecciones(e) {
+  const sel = $('#sel-cat');
+  if (sel) sel.onchange = () => {
+    const v = sel.value, txt = v ? CAT[v] : 'lo que dice el nombre (' + (CAT[e.categoria_auto] || e.categoria_auto) + ')';
+    if (!confirm(`¿Poner este expediente como ${txt}?\n\nCambia si se cuenta como ejecutado o a ejecutar.`)) { sel.value = e.categoria_manual || ''; return; }
+    sel.disabled = true;
+    correccion(null, 'cambiar_categoria', { expediente: e.expediente, categoria: v }, e.expediente);
+  };
+  document.querySelectorAll('.btn-quitar').forEach(b => b.onclick = () => {
+    if (!confirm(`¿Desvincular "${b.dataset.nombre}" de este contrato?\n\nDeja de descontarse del monto del contrato.`)) return;
+    correccion(b, 'vincular_certificado', { contrato: e.expediente, certificado: b.dataset.clave, vincular: false }, e.expediente);
+  });
+  const bv = $('#btn-vincular'), panel = $('#vincular-panel');
+  if (bv) bv.onclick = async () => {
+    bv.hidden = true; panel.hidden = false;
+    panel.innerHTML = '<p class="vacio">Cargando certificados de la planilla…</p>';
+    let lista;
+    try { lista = (await api('certificados', {})).certificados || []; }
+    catch (x) { panel.innerHTML = '<p class="vacio">No se pudo traer la lista: ' + esc(x.message) + '</p>'; return; }
+    lista = lista.filter(c => c.contrato !== e.expediente);
+    panel.innerHTML = `<label class="corr">Buscar certificado (número, obra o nombre)<input id="busca-cert" type="search" autocomplete="off" placeholder="Ej.: 82053 o fresa"></label><ul class="certs elegir" id="lista-cert"></ul><button class="btn-marcar sacar" id="cancelar-vinc">Cancelar</button>`;
+    const pintar = () => {
+      const q = normTxt($('#busca-cert').value);
+      const vis = lista.filter(c => !q || normTxt(c.expediente + ' ' + c.nombre).includes(q)).slice(0, 30);
+      $('#lista-cert').innerHTML = vis.map((c, i) => `<li><span class="exp">${esc(c.expediente || 's/e')}</span><span class="obra">${esc(c.nombre)}</span><b>${pesos(c.monto)}</b><small>${esc(c.estado || '')}${c.contrato ? ' · hoy descuenta del contrato ' + esc(c.contrato) : ' · sin contrato'}</small><button class="btn-quitar elegir" data-i="${lista.indexOf(c)}">Vincular a este contrato</button></li>`).join('') || '<li><small>No hay certificados que coincidan.</small></li>';
+      document.querySelectorAll('#lista-cert .elegir').forEach(b => b.onclick = () => {
+        const c = lista[Number(b.dataset.i)];
+        if (!confirm(`¿Vincular "${c.nombre}" (${pesos(c.monto)}) a este contrato?${c.contrato ? '\n\nHoy descuenta del contrato ' + c.contrato + ': pasa a este.' : ''}`)) return;
+        correccion(b, 'vincular_certificado', { contrato: e.expediente, certificado: c.clave, vincular: true }, e.expediente);
+      });
+    };
+    $('#busca-cert').oninput = pintar; pintar(); $('#busca-cert').focus();
+    $('#cancelar-vinc').onclick = () => { panel.hidden = true; panel.innerHTML = ''; bv.hidden = false; };
+  };
+}
+const normTxt = t => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
 // Botón de la ficha para marcar el pase actual como enviado por error (o sacar la marca). Solo Marcos y Agustín
 // (mismo permiso que ejecutado), y solo si hay una oficina anterior a la que volver.
@@ -560,8 +615,9 @@ function ejecucionHtml(f) {
         <dt>Certificados emitidos</dt><dd>${pesos(e.monto_certificado)}${e.nro_obra ? ' <small>(obra ' + esc(e.nro_obra) + ')</small>' : ''}</dd>
       </dl>
       ${barraEjec(e)}
-      ${certs.length ? '<ul class="certs">' + certs.map(c => `<li><span class="exp">${esc(c.expediente || 's/e')}</span><span class="obra">${esc(c.nombre)}</span><b>${pesos(c.monto)}</b><small>${esc(c.estado || '')}</small></li>`).join('') + '</ul>'
+      ${certs.length ? '<ul class="certs">' + certs.map(c => `<li><span class="exp">${esc(c.expediente || 's/e')}${c.manual ? ' <span class="chip">vinculado a mano</span>' : ''}</span><span class="obra">${esc(c.nombre)}</span><b>${pesos(c.monto)}</b><small>${esc(c.estado || '')}</small>${DATA && DATA.puede_marcar ? `<button class="btn-quitar" data-clave="${esc(c.clave || c.expediente)}" data-nombre="${esc(c.nombre)}">Desvincular</button>` : ''}</li>`).join('') + '</ul>'
         : `<p><small>Todavía no se emitió ningún certificado${e.nro_obra ? ' de la obra ' + esc(e.nro_obra) : ''}.</small></p>`}
+      ${DATA && DATA.puede_marcar ? '<button class="btn-marcar sacar btn-vincular" id="btn-vincular">Vincular un certificado</button><div id="vincular-panel" hidden></div>' : ''}
       ${estado}${boton}
     </div>`;
 }

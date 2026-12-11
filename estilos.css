@@ -323,3 +323,12 @@ table.tabla td.num .ejbar { margin-left: auto; text-align: right; }
 b.pase-error { display: inline; }
 .tiempo li.errado { opacity: .75; text-decoration: line-through; text-decoration-color: var(--ambar); }
 .btn-pase { min-height: 44px; font-size: 15px; margin-top: 10px; border-color: var(--ambar); color: var(--ambar-texto); }
+/* Correcciones a mano (Marcos y Agustín) */
+.corr { display: block; margin-top: 10px; font-size: 14px; color: var(--texto-2); }
+.corr select, .corr input { display: block; width: 100%; min-height: 44px; margin-top: 4px; padding: 8px 10px; border: 1px solid var(--linea-fuerte); border-radius: 8px; font: inherit; font-size: 16px; background: var(--superficie); color: var(--texto); }
+.corr-nota { display: block; margin-top: 6px; color: var(--ambar-texto); font-size: 14px; }
+.btn-quitar { grid-column: 1 / -1; justify-self: start; min-height: 40px; padding: 6px 14px; border-radius: 8px; border: 1px solid var(--azul); background: var(--superficie); color: var(--azul); font: inherit; font-size: 15px; font-weight: 600; cursor: pointer; }
+.btn-quitar:disabled { opacity: .6; }
+.btn-vincular { min-height: 44px; font-size: 15px; }
+.certs.elegir { max-height: 60vh; overflow-y: auto; }
+#vincular-panel { margin-top: 12px; }
