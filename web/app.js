@@ -109,16 +109,24 @@ function paraRevisar() {
   }).filter(r => r.dif && r.certs.length);
 }
 const revisarDe = exp => paraRevisar().find(r => String(r.e.expediente) === String(exp) || r.certs.some(c => String(c.clave) === String(exp)));
-const revisarTxt = e => revisarDe(e.expediente) ? '<small class="revisar">⚠ Revisar monto: probable error de tipeo</small>' : '';
+// Cartel corto del listado: cuánto difiere, contra qué y por qué (sin alarmar: Marcos, 29-dic-2026).
+function revisarTxt(e) {
+  const r = revisarDe(e.expediente);
+  if (!r) return '';
+  const esContrato = r.e.expediente === e.expediente, uno = r.certs.length === 1;
+  const contra = esContrato ? (uno ? 'su certificado dice ' : 'sus certificados suman ') + pesos(r.e.monto_certificado)
+    : 'el contrato ' + esc(r.e.expediente) + ' dice ' + pesos(r.e.monto);
+  return `<small class="revisar"><b>${pesos(Math.abs(r.dif))} de diferencia:</b> ${contra}. Puede ser un número mal tipeado en la planilla.</small>`;
+}
 function revisarFicha(e) {
   const r = revisarDe(e.expediente);
-  return r ? `<small class="revisar">⚠ Probable error de tipeo: el contrato ${esc(r.e.expediente)} dice ${pesosC(r.e.monto)} y ${r.certs.length === 1 ? 'su certificado' : 'sus certificados suman'} ${pesosC(r.e.monto_certificado)}. Revisar los papeles y, si están bien cargados, preguntar a la Muni.</small>` : '';
+  return r ? `<small class="revisar"><b>${pesos(Math.abs(r.dif))} de diferencia:</b> el contrato ${esc(r.e.expediente)} dice ${pesosC(r.e.monto)} y ${r.certs.length === 1 ? 'su certificado' : 'sus certificados suman'} ${pesosC(r.e.monto_certificado)}. Puede ser un número mal tipeado en la planilla. Revisar los papeles y, si están bien cargados, preguntar a la Muni.</small>` : '';
 }
 function revisarHtml() {
   const l = paraRevisar();
   if (!l.length) return '';
-  return `<div class="card revisar-card"><h2>⚠ Para revisar</h2>
-    <p>Probable error de tipeo en la planilla: el contrato y su certificado no dan el mismo monto. Revisar los papeles y, si están bien cargados, preguntar a la Muni.</p>
+  return `<div class="card revisar-card"><h2>Para revisar</h2>
+    <p>El contrato y su certificado no dan el mismo monto. Puede ser un número mal tipeado en la planilla. Revisar los papeles y, si están bien cargados, preguntar a la Muni.</p>
     <ul>${l.map(r => `<li><b>${r.e.nro_obra ? 'Obra ' + esc(r.e.nro_obra) : esc(r.e.nombre_obra)}</b> <span class="chip ambar">${pesosC(Math.abs(r.dif))} de diferencia</span>
       <div class="rv" data-exp="${esc(r.e.expediente)}"><span>Contrato <span class="exp">${esc(r.e.expediente)}</span></span><b>${pesosC(r.e.monto)}</b></div>
       ${r.certs.map(c => `<div class="rv"${buscarExp(c.clave) ? ` data-exp="${esc(c.clave)}"` : ''}><span>Certificado <span class="exp">${esc(c.expediente || 's/e')}</span></span><b>${pesosC(c.monto)}</b></div>`).join('')}</li>`).join('')}</ul>
