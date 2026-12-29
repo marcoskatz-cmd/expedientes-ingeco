@@ -98,6 +98,32 @@ function leerCache() { try { const c = JSON.parse(localStorage.getItem(CACHE_KEY
 // Un contrato ya certificado no se lista ni se suma: lo que se cobra es su certificado, que tiene su propia fila (29-dic-2026).
 // Queda aparte en d.cubiertos (filtro "Contratos ya certificados").
 function prepararEstados(d) { d.estados.forEach(e => { e.ofKey = normOf(e.oficina_actual); e.ofNombre = e.oficina_actual ? bonitoOf(e.oficina_actual) : ''; }); d.cubiertos = d.estados.filter(e => e.ejecutado_completo); d.estados = d.estados.filter(e => !e.ejecutado_completo); return d; }
+// Contratos cubiertos cuyo monto no da igual que sus certificados (ej. 82064: 380.684 contra 380.384): casi seguro un
+// número mal tipeado en la planilla. Van aparte, en "Para revisar", y con un aviso en el contrato y en el certificado.
+// Se va solo cuando se corrige la planilla.
+const pesosC = v => '$ ' + Number(v || 0).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+function paraRevisar() {
+  return ((DATA && DATA.cubiertos) || []).map(e => {
+    let certs = []; try { certs = JSON.parse(e.certificados || '[]'); } catch (x) { }
+    return { e, certs, dif: Math.round((Number(e.monto) - Number(e.monto_certificado)) * 100) / 100 };
+  }).filter(r => r.dif && r.certs.length);
+}
+const revisarDe = exp => paraRevisar().find(r => String(r.e.expediente) === String(exp) || r.certs.some(c => String(c.clave) === String(exp)));
+const revisarTxt = e => revisarDe(e.expediente) ? '<small class="revisar">⚠ Revisar monto: probable error de tipeo</small>' : '';
+function revisarFicha(e) {
+  const r = revisarDe(e.expediente);
+  return r ? `<small class="revisar">⚠ Probable error de tipeo: el contrato ${esc(r.e.expediente)} dice ${pesosC(r.e.monto)} y ${r.certs.length === 1 ? 'su certificado' : 'sus certificados suman'} ${pesosC(r.e.monto_certificado)}. Revisar los papeles y, si están bien cargados, preguntar a la Muni.</small>` : '';
+}
+function revisarHtml() {
+  const l = paraRevisar();
+  if (!l.length) return '';
+  return `<div class="card revisar-card"><h2>⚠ Para revisar</h2>
+    <p>Probable error de tipeo en la planilla: el contrato y su certificado no dan el mismo monto. Revisar los papeles y, si están bien cargados, preguntar a la Muni.</p>
+    <ul>${l.map(r => `<li><b>${r.e.nro_obra ? 'Obra ' + esc(r.e.nro_obra) : esc(r.e.nombre_obra)}</b> <span class="chip ambar">${pesosC(Math.abs(r.dif))} de diferencia</span>
+      <div class="rv" data-exp="${esc(r.e.expediente)}"><span>Contrato <span class="exp">${esc(r.e.expediente)}</span></span><b>${pesosC(r.e.monto)}</b></div>
+      ${r.certs.map(c => `<div class="rv"${buscarExp(c.clave) ? ` data-exp="${esc(c.clave)}"` : ''}><span>Certificado <span class="exp">${esc(c.expediente || 's/e')}</span></span><b>${pesosC(c.monto)}</b></div>`).join('')}</li>`).join('')}</ul>
+    <p><small>No cambia los totales: se cuenta lo que dice el certificado. El aviso se va solo cuando se corrige la planilla OBRAS INGECO.</small></p></div>`;
+}
 const buscarExp = exp => DATA && DATA.estados.concat(DATA.cubiertos || []).find(e => String(e.expediente) === String(exp));
 const listables = () => F.cat === 'cubiertos' ? DATA.cubiertos : DATA.estados;
 
@@ -199,6 +225,7 @@ function renderTablero() {
       <div class="tile click teal" data-ir='{"etapa":"Cobro"}'><small>En Tesorería (por cobrar)</small><b>${enCobro.length}</b><span>${pesos(enCobro.reduce((s, e) => s + pend(e), 0))}</span></div>
       ${sinDato.length ? `<div class="tile"><small>Sin dato del municipio</small><b>${sinDato.length}</b><span>no encontrados o con error</span></div>` : ''}
     </section>
+    ${revisarHtml()}
     ${lineaMini(act)}
     <div class="uno">
       <div class="card"><h2>Últimos movimientos</h2><p><small>Los pases que detectó el sistema, del más reciente al más viejo.</small></p>${ultimosMovimientosHtml(DATA.ultimos_movimientos || [])}</div>
@@ -210,6 +237,7 @@ function renderTablero() {
   document.querySelectorAll('.mini li').forEach(li => li.onclick = () => ficha(li.dataset.exp));
   document.querySelectorAll('.of-cab').forEach(c => c.onclick = () => { const d = c.nextElementSibling; d.hidden = !d.hidden; c.classList.toggle('abierto', !d.hidden); });
   document.querySelectorAll('.of-det li').forEach(li => li.onclick = ev => { ev.stopPropagation(); ficha(li.dataset.exp); });
+  document.querySelectorAll('.rv[data-exp]').forEach(d => d.onclick = () => ficha(d.dataset.exp));
   document.querySelectorAll('.movs li').forEach(li => li.onclick = () => ficha(li.dataset.exp));
   document.querySelectorAll('.lm-est[data-of]').forEach(b => b.onclick = () => irALista({ oficina: b.dataset.of }));
   const lm = $('#lm-ver'); if (lm) lm.onclick = () => activar('mapa');
@@ -354,14 +382,14 @@ function renderLista() {
   const filas = lista.map(e => `<tr class="item ${semaforo(e)}${cobrable(e) ? ' cobrable' : ''}" data-exp="${esc(e.expediente)}">
       <td class="num"><span class="exp">${esc(e.expediente)}</span></td>
       <td class="obra">${esc(e.nombre_obra)}<small>${catChip(e)}${esc(e.tipo_contrato)}${e.prioridad && e.prioridad !== 'Normal' ? ' · prioridad ' + esc(e.prioridad) : ''}</small></td>
-      <td class="num">${pesos(montoVer(e))}${saldoTxt(e)}</td>
+      <td class="num">${pesos(montoVer(e))}${saldoTxt(e)}${revisarTxt(e)}</td>
       <td>${e.oficina_actual ? esc(e.ofNombre) + '<br><small>desde ' + n(e.desde) + (sinRecibir(e) ? ' · enviado, sin recibir' : '') + '</small>' + paseErrorTxt(e) : '<span class="chip">sin dato</span><br><small>' + esc(e.error) + '</small>'}</td>
       <td class="num">${e.oficina_actual ? `<span class="chip ${semaforo(e)}">${n(e.dias_quieto)}</span>` : ''}</td>
       <td>${esc(e.etapa || '')}</td>
       <td class="num">${proy(e)}</td>
       <td class="num">${n(e.fecha_cobro_est)}</td></tr>`).join('');
   const cards = lista.map(e => `<li class="${semaforo(e)}${cobrable(e) ? ' cobrable' : ''}" data-exp="${esc(e.expediente)}">
-      <span class="exp">${esc(e.expediente)}</span><b>${esc(e.nombre_obra)}</b>${e.categoria ? '<span>' + catChip(e) + '</span>' : ''}<span>${pesos(montoVer(e))}${saldoTxt(e)}</span>
+      <span class="exp">${esc(e.expediente)}</span><b>${esc(e.nombre_obra)}</b>${e.categoria ? '<span>' + catChip(e) + '</span>' : ''}<span>${pesos(montoVer(e))}${saldoTxt(e)}${revisarTxt(e)}</span>
       <span>${e.oficina_actual ? esc(e.ofNombre) + (sinRecibir(e) ? ' (enviado, sin recibir)' : '') + ' · ' + n(e.dias_quieto) + ' días hábiles ahí' : 'Sin dato: ' + esc(e.error)}</span>${paseErrorTxt(e)}
       <span>${num(e.dias_restantes_est) != null ? 'Faltan ~' + n(e.dias_restantes_est) + ' días hábiles (' + n(e.fecha_cobro_est) + ')' + (e.calidad_estimacion === 'debil' ? ' · estimación débil' : '') : esc(e.etapa || '')}</span></li>`).join('');
   $('#vista').innerHTML = `
@@ -494,7 +522,7 @@ function pintarFicha(f) {
         <div class="card">
           <dl class="datos">
             <dt>Expediente</dt><dd>${esc(e.expediente)}</dd>
-            <dt>Monto</dt><dd>${pesos(e.monto)}${!Number(e.monto) ? ' <small>(sin monto en la planilla)</small>' : ''}</dd>
+            <dt>Monto</dt><dd>${pesos(e.monto)}${!Number(e.monto) ? ' <small>(sin monto en la planilla)</small>' : ''}${revisarFicha(e)}</dd>
             <dt>Tipo</dt><dd>${e.categoria ? catChip(e) + '<br>' : ''}${esc(e.tipo_contrato || '—')}${categoriaCorrHtml(f, e)}</dd>
             <dt>Oficina actual</dt><dd class="estado ${sem}">${e.oficina_actual ? '<b>' + esc(e.ofNombre) + '</b> · ' + n(e.dias_quieto) + ' días hábiles<br>' + pasoHtml(llegadaActual(e, movsVale), oficinaAnterior(movsVale, e.oficina_actual), sinRecibir(e)) + paseErrorTxt(e) + paseErrorBoton(f, e, movs) : 'Sin dato: ' + esc(e.error)}</dd>
             <dt>Etapa</dt><dd>${etapaFicha(e)}</dd>
