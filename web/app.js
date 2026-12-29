@@ -29,10 +29,12 @@ const cobrable = e => e.categoria === 'certificado' || e.categoria === 'reconoci
 const esAEjecutar = e => Number(e.a_ejecutar) > 0;
 // Lo que falta cobrar: en un contrato, lo ya certificado vive en las filas de sus certificados (datos viejos: el monto).
 const pend = e => (e.ejecutado == null && e.a_ejecutar == null) ? Number(e.monto || 0) : Number(e.ejecutado || 0) + Number(e.a_ejecutar || 0);
+// Monto que se muestra en los listados: en un contrato certificado en parte, solo lo que falta (el resto está en sus certificados).
+const montoVer = e => e.ejecutado_completo ? Number(e.monto || 0) : pend(e);
 function estadoContrato(e) {
+  if (e.ejecutado_completo) return 'ya certificado';
   if (esAEjecutar(e)) return 'a ejecutar';
   if (e.marcado_ejecutado) return 'marcado ejecutado';
-  if (e.ejecutado_completo) return 'ejecutado completo';
   return Number(e.monto) ? 'ejecutado' : 'sin monto';
 }
 function catChip(e) {
@@ -44,13 +46,13 @@ function catChip(e) {
 // Debajo del monto de un contrato con certificados: cuánto le queda y, si está ejecutado en parte, la barra.
 function saldoTxt(e) {
   if (e.categoria !== 'contrato' || !Number(e.monto_certificado)) return '';
-  return `<small class="saldo">${esAEjecutar(e) ? 'quedan ' + pesos(e.a_ejecutar) + ' a ejecutar' : estadoContrato(e)}</small>${barraEjec(e)}`;
+  return `<small class="saldo">${e.ejecutado_completo ? 'se cobra por su certificado' : 'es lo que falta ' + (esAEjecutar(e) ? 'ejecutar' : 'certificar') + ' de ' + pesos(e.monto)}</small>${barraEjec(e)}`;
 }
 // Contrato ejecutado en parte (certificados por menos que el contrato): barra con el porcentaje. Se destaca el
 // porcentaje de la categoría en la que está: a ejecutar si le falta, ejecutado si se marcó.
 function barraEjec(e) {
   const m = Number(e.monto), c = Number(e.monto_certificado);
-  if (e.categoria !== 'contrato' || !(m > 0 && c > 0 && c < m)) return '';
+  if (e.categoria !== 'contrato' || e.ejecutado_completo || !(m > 0 && c > 0 && c < m)) return '';
   const pc = Math.min(99, Math.max(1, Math.round(c / m * 100))), resto = 100 - pc, marcado = !!e.marcado_ejecutado;
   const txt = marcado ? `<b>100% ejecutado</b> · ${pc}% certificado y ${resto}% marcado` : `<b>${resto}% a ejecutar</b> · ${pc}% ya ejecutado (certificado)`;
   return `<span class="ejbar${marcado ? ' marcado' : ''}" title="${pc}% certificado"><span class="ejbar-b"><i class="c" style="width:${pc}%"></i><i class="r" style="width:${resto}%"></i></span><small>${txt}</small></span>`;
@@ -93,7 +95,11 @@ function sinAcceso() { $('#vista').innerHTML = '<p class="vacio">Abrí este sist
 const CACHE_KEY = 'expedientes_estado_v1';
 function guardarCache(d) { try { localStorage.setItem(CACHE_KEY, JSON.stringify({ t: Date.now(), d })); } catch (e) { } }
 function leerCache() { try { const c = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null'); return c && c.d ? c : null; } catch (e) { return null; } }
-function prepararEstados(d) { d.estados.forEach(e => { e.ofKey = normOf(e.oficina_actual); e.ofNombre = e.oficina_actual ? bonitoOf(e.oficina_actual) : ''; }); return d; }
+// Un contrato ya certificado no se lista ni se suma: lo que se cobra es su certificado, que tiene su propia fila (29-dic-2026).
+// Queda aparte en d.cubiertos (filtro "Contratos ya certificados").
+function prepararEstados(d) { d.estados.forEach(e => { e.ofKey = normOf(e.oficina_actual); e.ofNombre = e.oficina_actual ? bonitoOf(e.oficina_actual) : ''; }); d.cubiertos = d.estados.filter(e => e.ejecutado_completo); d.estados = d.estados.filter(e => !e.ejecutado_completo); return d; }
+const buscarExp = exp => DATA && DATA.estados.concat(DATA.cubiertos || []).find(e => String(e.expediente) === String(exp));
+const listables = () => F.cat === 'cubiertos' ? DATA.cubiertos : DATA.estados;
 
 // Primero muestra lo último que se vio (guardado en este dispositivo) y después trae lo nuevo.
 function mostrarCacheSiHay() {
@@ -197,7 +203,7 @@ function renderTablero() {
     <div class="uno">
       <div class="card"><h2>Últimos movimientos</h2><p><small>Los pases que detectó el sistema, del más reciente al más viejo.</small></p>${ultimosMovimientosHtml(DATA.ultimos_movimientos || [])}</div>
       <div class="card"><h2>Por oficina</h2><p><small>Tocá una oficina para ver sus expedientes.</small></p>${porOficinaDesplegable(act, porOficina, total)}</div>
-      <div class="card"><h2>Más tiempo quietos</h2>${miniLista(quietos.slice(0, 8), e => `<b>${n(e.dias_quieto)} días quieto</b><br><small>${pesos(e.monto)}</small>`)}</div>
+      <div class="card"><h2>Más tiempo quietos</h2>${miniLista(quietos.slice(0, 8), e => `<b>${n(e.dias_quieto)} días quieto</b><br><small>${pesos(montoVer(e))}</small>`)}</div>
     </div>`;
   document.querySelectorAll('.tile[data-ir]').forEach(t => t.onclick = () => irALista(JSON.parse(t.dataset.ir)));
   document.querySelectorAll('.cobro-cats li').forEach(li => li.onclick = () => irALista({ cat: li.dataset.cat === 'contrato' ? 'ejecutado' : li.dataset.cat }));
@@ -271,7 +277,7 @@ function ultimosMovimientosHtml(movs) {
   if (!movs.length) return '<p class="vacio">Todavía no hay movimientos detectados. El sistema consulta al municipio cada hora.</p>';
   return '<ul class="movs">' + movs.map(m => {
     const cobrado = normOf(m.oficina) === 'COBRADO';
-    const est = DATA && DATA.estados.find(x => x.expediente === m.expediente), errado = est && est.pase_error_curso && String(m.id_curso) === String(est.pase_error_curso);
+    const est = buscarExp(m.expediente), errado = est && est.pase_error_curso && String(m.id_curso) === String(est.pase_error_curso);
     const dias = m.dias_en_oficina_anterior !== '' && m.dias_en_oficina_anterior != null ? ` <small>(estuvo ${n(m.dias_en_oficina_anterior)} días hábiles en la anterior)</small>` : '';
     return `<li data-exp="${esc(m.expediente)}" class="${cobrado ? 'cobrado' : ''}">
       <span class="fecha">${n(m.fecha_pase)}${m.hora_pase ? '<small> ' + esc(m.hora_pase) + ' h</small>' : ''}</span>
@@ -289,7 +295,7 @@ function porOficinaDesplegable(act, porOficina, total) {
     const exps = act.filter(e => e.ofKey === k).sort((a, b) => Number(b.dias_quieto) - Number(a.dias_quieto));
     return `<div class="of">
       <div class="of-cab"><span class="flecha">▸</span><span class="nom">${esc(v.nombre)} <small>(${v.cant})</small></span><div class="barra"><i style="width:${total ? v.monto / total * 100 : 0}%"></i></div><b>${pesos(v.monto)}</b></div>
-      <ul class="of-det" hidden>${exps.map(e => `<li data-exp="${esc(e.expediente)}" class="${semaforo(e)}"><span class="nom"><span class="exp">${esc(e.expediente)}</span><span class="obra" title="${esc(e.nombre_obra)}">${esc(e.nombre_obra)}</span><small>desde ${n(e.desde)}${sinRecibir(e) ? ' · enviado, sin recibir' : ''}</small></span><span class="dias"><span class="chip ${semaforo(e)}">${n(e.dias_quieto)} días</span></span><b>${pesos(e.monto)}</b></li>`).join('')}</ul>
+      <ul class="of-det" hidden>${exps.map(e => `<li data-exp="${esc(e.expediente)}" class="${semaforo(e)}"><span class="nom"><span class="exp">${esc(e.expediente)}</span><span class="obra" title="${esc(e.nombre_obra)}">${esc(e.nombre_obra)}</span><small>desde ${n(e.desde)}${sinRecibir(e) ? ' · enviado, sin recibir' : ''}</small></span><span class="dias"><span class="chip ${semaforo(e)}">${n(e.dias_quieto)} días</span></span><b>${pesos(montoVer(e))}</b></li>`).join('')}</ul>
     </div>`;
   }).join('');
 }
@@ -298,7 +304,7 @@ function porOficinaDesplegable(act, porOficina, total) {
 function pasaFiltros(e) {
   const q = F.q.toLowerCase();
   return (!q || (e.nombre_obra + ' ' + e.expediente + ' ' + e.oficina_actual + ' ' + e.tipo_contrato + ' ' + (CAT[e.categoria] || '')).toLowerCase().includes(q)) &&
-    (!F.cat || (F.cat === 'ejecutado' ? Number(e.ejecutado) > 0 : F.cat === 'a_ejecutar' ? esAEjecutar(e) : e.categoria === F.cat)) &&
+    (!F.cat || F.cat === 'cubiertos' || (F.cat === 'ejecutado' ? Number(e.ejecutado) > 0 : F.cat === 'a_ejecutar' ? esAEjecutar(e) : e.categoria === F.cat)) &&
     (!F.etapa || (e.etapa || '') === F.etapa) &&
     (!F.oficina || e.ofKey === F.oficina) &&
     (!F.quietos || Number(e.dias_quieto) > DATA.umbral);
@@ -313,11 +319,11 @@ function filtrosHtml(lista) {
   DATA.estados.forEach(e => { if (e.ofKey) oficinas[e.ofKey] = e.ofNombre; });
   return `<div class="filtros">
       <input id="f-q" placeholder="Buscar obra, expediente, oficina o tipo" value="${esc(F.q)}">
-      <select id="f-cat"><option value="">Todo (ejecutado y a ejecutar)</option>${[['ejecutado', 'Ejecutado · se puede cobrar'], ['a_ejecutar', 'A ejecutar'], ['certificado', '★ Certificados'], ['reconocimiento', '★ Reconocimientos'], ['redeterminacion', 'Redeterminaciones'], ['contrato', 'Contratos'], ['fondo_reparo', 'Fondos de reparo'], ['anticipo', 'Anticipos']].map(([k, t]) => `<option value="${k}" ${F.cat === k ? 'selected' : ''}>${t}</option>`).join('')}</select>
+      <select id="f-cat"><option value="">Todo (ejecutado y a ejecutar)</option>${[['ejecutado', 'Ejecutado · se puede cobrar'], ['a_ejecutar', 'A ejecutar'], ['certificado', '★ Certificados'], ['reconocimiento', '★ Reconocimientos'], ['redeterminacion', 'Redeterminaciones'], ['contrato', 'Contratos'], ['cubiertos', 'Contratos ya certificados (no suman)'], ['fondo_reparo', 'Fondos de reparo'], ['anticipo', 'Anticipos']].map(([k, t]) => `<option value="${k}" ${F.cat === k ? 'selected' : ''}>${t}</option>`).join('')}</select>
       <select id="f-etapa"><option value="">Todas las etapas</option>${etapas.map(x => `<option ${F.etapa === x ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>
       <select id="f-of"><option value="">Todas las oficinas</option>${Object.entries(oficinas).sort((a, b) => a[1].localeCompare(b[1])).map(([k, v]) => `<option value="${esc(k)}" ${F.oficina === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>
       <label><input type="checkbox" id="f-quietos" ${F.quietos ? 'checked' : ''}> Solo quietos</label>
-      <span class="chip">${lista.length} de ${DATA.estados.length} · ${pesos(lista.reduce((s, e) => s + (F.cat === 'ejecutado' ? Number(e.ejecutado || 0) : F.cat === 'a_ejecutar' ? Number(e.a_ejecutar || 0) : pend(e)), 0))}</span>
+      <span class="chip">${lista.length} de ${listables().length} · ${pesos(lista.reduce((s, e) => s + (F.cat === 'ejecutado' ? Number(e.ejecutado || 0) : F.cat === 'a_ejecutar' ? Number(e.a_ejecutar || 0) : pend(e)), 0))}</span>
     </div>`;
 }
 function enlazarFiltros(redibujar) {
@@ -333,9 +339,9 @@ function enlazarFiltros(redibujar) {
 // Cartel cuando no hay nada: si la culpa es solo la oficina elegida, se dice así.
 const vacioTxt = () => F.oficina && !F.q && !F.etapa && !F.quietos && !F.cat ? 'No hay expedientes en esta oficina' : 'Nada que mostrar';
 function filtrar() {
-  const lista = DATA.estados.filter(pasaFiltros);
+  const lista = listables().filter(pasaFiltros);
   const col = F.orden;
-  const val = e => col === 'fecha_cobro_est' ? fechaKey(e[col]) : (['monto', 'dias_quieto', 'dias_restantes_est'].includes(col) ? (num(e[col]) ?? -1) : String(e[col] || '').toLowerCase());
+  const val = e => col === 'monto' ? montoVer(e) : col === 'fecha_cobro_est' ? fechaKey(e[col]) : (['dias_quieto', 'dias_restantes_est'].includes(col) ? (num(e[col]) ?? -1) : String(e[col] || '').toLowerCase());
   lista.sort((a, b) => { const x = val(a), y = val(b); return (x < y ? -1 : x > y ? 1 : 0) * (F.asc ? 1 : -1); });
   return lista;
 }
@@ -348,14 +354,14 @@ function renderLista() {
   const filas = lista.map(e => `<tr class="item ${semaforo(e)}${cobrable(e) ? ' cobrable' : ''}" data-exp="${esc(e.expediente)}">
       <td class="num"><span class="exp">${esc(e.expediente)}</span></td>
       <td class="obra">${esc(e.nombre_obra)}<small>${catChip(e)}${esc(e.tipo_contrato)}${e.prioridad && e.prioridad !== 'Normal' ? ' · prioridad ' + esc(e.prioridad) : ''}</small></td>
-      <td class="num">${pesos(e.monto)}${saldoTxt(e)}</td>
+      <td class="num">${pesos(montoVer(e))}${saldoTxt(e)}</td>
       <td>${e.oficina_actual ? esc(e.ofNombre) + '<br><small>desde ' + n(e.desde) + (sinRecibir(e) ? ' · enviado, sin recibir' : '') + '</small>' + paseErrorTxt(e) : '<span class="chip">sin dato</span><br><small>' + esc(e.error) + '</small>'}</td>
       <td class="num">${e.oficina_actual ? `<span class="chip ${semaforo(e)}">${n(e.dias_quieto)}</span>` : ''}</td>
       <td>${esc(e.etapa || '')}</td>
       <td class="num">${proy(e)}</td>
       <td class="num">${n(e.fecha_cobro_est)}</td></tr>`).join('');
   const cards = lista.map(e => `<li class="${semaforo(e)}${cobrable(e) ? ' cobrable' : ''}" data-exp="${esc(e.expediente)}">
-      <span class="exp">${esc(e.expediente)}</span><b>${esc(e.nombre_obra)}</b>${e.categoria ? '<span>' + catChip(e) + '</span>' : ''}<span>${pesos(e.monto)}${saldoTxt(e)}</span>
+      <span class="exp">${esc(e.expediente)}</span><b>${esc(e.nombre_obra)}</b>${e.categoria ? '<span>' + catChip(e) + '</span>' : ''}<span>${pesos(montoVer(e))}${saldoTxt(e)}</span>
       <span>${e.oficina_actual ? esc(e.ofNombre) + (sinRecibir(e) ? ' (enviado, sin recibir)' : '') + ' · ' + n(e.dias_quieto) + ' días hábiles ahí' : 'Sin dato: ' + esc(e.error)}</span>${paseErrorTxt(e)}
       <span>${num(e.dias_restantes_est) != null ? 'Faltan ~' + n(e.dias_restantes_est) + ' días hábiles (' + n(e.fecha_cobro_est) + ')' + (e.calidad_estimacion === 'debil' ? ' · estimación débil' : '') : esc(e.etapa || '')}</span></li>`).join('');
   $('#vista').innerHTML = `
@@ -370,8 +376,8 @@ function renderLista() {
 // Índice: una línea por expediente (obra, número y monto) para recorrer todos sin scroll largo.
 const IDX = { orden: 'nombre_obra', asc: true };
 function renderIndice() {
-  const val = e => IDX.orden === 'monto' ? Number(e.monto || 0) : String(e[IDX.orden] || '').toLowerCase();
-  const lista = DATA.estados.filter(pasaFiltros)
+  const val = e => IDX.orden === 'monto' ? montoVer(e) : String(e[IDX.orden] || '').toLowerCase();
+  const lista = listables().filter(pasaFiltros)
     .sort((a, b) => { const x = val(a), y = val(b); return (x < y ? -1 : x > y ? 1 : 0) * (IDX.asc ? 1 : -1); });
   const col = (k, t) => `<span data-col="${k}" class="${IDX.orden === k ? 'orden' + (IDX.asc ? ' asc' : '') : ''}">${t}</span>`;
   const cab = col('nombre_obra', 'Obra') + '<span class="der">' + col('expediente', 'Expediente') + col('monto', 'Monto') + '</span>';
@@ -379,7 +385,7 @@ function renderIndice() {
     ${filtrosHtml(lista)}
     <div class="indice">
       <div class="idx-cab">${cab}</div>
-      ${lista.map(e => `<div class="idx-fila ${semaforo(e)}${cobrable(e) ? ' cobrable' : ''}" data-exp="${esc(e.expediente)}"><span class="obra" title="${esc(e.nombre_obra)}">${cobrable(e) ? '<span class="estrella" title="' + esc(CAT[e.categoria]) + '">★</span> ' : ''}${esc(e.nombre_obra) || '—'}</span><span class="der"><span class="exp">${esc(e.expediente)}</span><b>${pesos(e.monto)}</b></span></div>`).join('') || `<p class="vacio">${vacioTxt()}</p>`}
+      ${lista.map(e => `<div class="idx-fila ${semaforo(e)}${cobrable(e) ? ' cobrable' : ''}" data-exp="${esc(e.expediente)}"><span class="obra" title="${esc(e.nombre_obra)}">${cobrable(e) ? '<span class="estrella" title="' + esc(CAT[e.categoria]) + '">★</span> ' : ''}${esc(e.nombre_obra) || '—'}</span><span class="der"><span class="exp">${esc(e.expediente)}</span><b>${pesos(montoVer(e))}</b></span></div>`).join('') || `<p class="vacio">${vacioTxt()}</p>`}
     </div>`;
   enlazarFiltros(renderIndice);
   document.querySelectorAll('.idx-cab [data-col]').forEach(t => t.onclick = () => { if (IDX.orden === t.dataset.col) IDX.asc = !IDX.asc; else { IDX.orden = t.dataset.col; IDX.asc = t.dataset.col !== 'monto'; } renderIndice(); });
@@ -449,7 +455,7 @@ async function ficha(exp, sinHistorial) {
   EN_FICHA = exp;
   window.scrollTo(0, 0);
   // Se muestra enseguida con lo que ya se tiene (la ficha guardada o los datos del listado) y el recorrido llega después.
-  const base = DATA && DATA.estados.find(e => String(e.expediente) === String(exp));
+  const base = buscarExp(exp);
   const previa = FICHAS[exp] || (base ? { estado: base, movimientos: null } : null);
   if (previa) pintarFicha(previa); else $('#vista').innerHTML = '<p class="vacio">Cargando…</p>';
   try {
@@ -602,7 +608,7 @@ function ejecucionHtml(f) {
   const marca = (f.gestiones || []).filter(g => g.tipo === 'ejecutado' || g.tipo === 'no ejecutado').pop();
   const saldo = Number(e.ejecutado || 0) + Number(e.a_ejecutar || 0);
   let estado;
-  if (e.ejecutado_completo) estado = '<p class="ejec-si">✔ Ejecutado completo: los certificados cubren todo el contrato.</p>';
+  if (e.ejecutado_completo) estado = '<p class="ejec-si">✔ Ejecutado completo: los certificados cubren todo el contrato. Se cobra por ellos, así que el contrato no aparece en la lista ni suma en los totales.</p>';
   else if (e.marcado_ejecutado) estado = `<p class="ejec-si">✔ Marcado como ejecutado${marca && marca.tipo === 'ejecutado' ? ' por ' + esc(marca.nombre) + ' el ' + esc(marca.fecha) : ''}: los <b>${pesos(saldo)}</b> que faltan certificar se pueden cobrar.</p>`;
   else if (esAEjecutar(e)) estado = `<p class="ejec-no">Quedan <b>${pesos(e.a_ejecutar)}</b> a ejecutar: no se pueden cobrar hasta que se emitan los certificados.</p>`;
   else estado = '<p><small>El contrato no tiene monto cargado en la planilla.</small></p>';
