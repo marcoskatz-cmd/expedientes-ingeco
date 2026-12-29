@@ -332,3 +332,12 @@ b.pase-error { display: inline; }
 .btn-vincular { min-height: 44px; font-size: 15px; }
 .certs.elegir { max-height: 60vh; overflow-y: auto; }
 #vincular-panel { margin-top: 12px; }
+
+/* Para revisar: contrato y certificado con montos distintos (probable error de tipeo) */
+.revisar { display: block; color: var(--ambar-texto); font-size: 14px; font-weight: 600; white-space: normal; }
+.revisar-card { margin: 16px 0; border-color: var(--ambar); border-left-width: 5px; }
+.revisar-card h2 { color: var(--ambar-texto); }
+.revisar-card ul { list-style: none; margin: 0; padding: 0; }
+.revisar-card li { padding: 10px 0; border-top: 1px solid var(--linea); }
+.rv { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 2px 12px; min-height: 48px; max-width: 460px; font-variant-numeric: tabular-nums; }
+.rv[data-exp] { cursor: pointer; }
